@@ -665,1258 +665,853 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>AGY 隐藏额度开关 · 本地控制台</title>
+<title>AGY 额度开关</title>
 <style>
   :root {
-    --bg-canvas: #F4F7FB;
-    --bg-surface: #FFFFFF;
-    --bg-subtle: #EEF2F8;
-    --ink-primary: #0F172A;
-    --ink-secondary: #475569;
-    --ink-muted: #64748B;
-    --line-border: #DCE3EE;
-    --line-strong: #CBD5E1;
-    --accent-cobalt: #1D4ED8;
-    --accent-cobalt-soft: #EFF6FF;
-    --accent-emerald: #047857;
-    --accent-emerald-soft: #ECFDF5;
-    --accent-amber: #B45309;
-    --accent-amber-soft: #FFFBEB;
-    --accent-slate-soft: #F1F5F9;
-    --shadow-card: 0 2px 8px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04);
-    --shadow-drag: 0 14px 30px rgba(29, 78, 216, 0.14), 0 4px 10px rgba(15, 23, 42, 0.08);
-    --radius-lg: 14px;
-    --radius-md: 10px;
+    --bg: #F8FAFC;
+    --card: #FFFFFF;
+    --subtle: #F1F5F9;
+    --ink: #0F172A;
+    --ink-2: #64748B;
+    --muted: #94A3B8;
+    --line: #E2E8F0;
+    --blue: #2563EB;
+    --blue-soft: #EFF6FF;
+    --green: #10B981;
+    --green-soft: #ECFDF5;
+    --radius: 12px;
   }
 
   * { box-sizing: border-box; }
 
   body {
     margin: 0;
-    padding: 0;
-    background-color: var(--bg-canvas);
-    background-image: radial-gradient(#DCE3EE 1px, transparent 1px);
-    background-size: 20px 20px;
-    color: var(--ink-primary);
-    font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
-    line-height: 1.55;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+    font-size: 14px;
     -webkit-font-smoothing: antialiased;
   }
 
-  .shell { max-width: 980px; margin: 0 auto; padding: 24px 20px 115px; }
+  .wrap {
+    max-width: 640px;
+    margin: 44px auto;
+    padding: 0 16px;
+  }
 
-  .topbar {
+  /* Minimal Top Segmented Menu */
+  .top-bar {
     display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
-    gap: 14px;
-    margin-bottom: 16px;
-  }
-
-  .brand-eyebrow {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 12px;
-    font-weight: 650;
-    color: var(--accent-cobalt);
-    background: var(--accent-cobalt-soft);
-    border: 1px solid #BFDBFE;
-    padding: 4px 11px;
-    border-radius: 999px;
-    margin-bottom: 6px;
-  }
-
-  .brand-title { margin: 0; font-size: 23px; font-weight: 760; letter-spacing: -0.02em; }
-  .brand-sub { margin: 4px 0 0; font-size: 13.5px; color: var(--ink-secondary); }
-
-  /* 3-Step Self-Check Quick Strip (Structured, Never Cluttered) */
-  .quick-check-strip {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
-    gap: 10px;
-    margin-bottom: 18px;
-  }
-
-  .quick-step-card {
-    background: var(--bg-surface);
-    border: 1px solid var(--line-border);
-    border-radius: var(--radius-md);
-    padding: 10px 13px;
-    box-shadow: var(--shadow-card);
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .quick-step-head {
-    font-size: 12px;
-    font-weight: 750;
-    color: var(--ink-muted);
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .quick-step-links {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .nav-tabs {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    background: var(--bg-surface);
-    border: 1.5px solid var(--line-border);
-    padding: 6px;
-    border-radius: 12px;
-    box-shadow: var(--shadow-card);
+    gap: 12px;
     margin-bottom: 20px;
   }
 
-  .nav-tab {
-    flex: 1;
-    min-width: 200px;
-    padding: 10px 14px;
+  .brand {
+    font-size: 15px;
+    font-weight: 750;
+    letter-spacing: -0.01em;
+  }
+
+  .nav {
+    display: inline-flex;
+    background: var(--subtle);
+    padding: 3px;
+    border-radius: 10px;
+    gap: 2px;
+  }
+
+  .nav-btn {
     border: none;
-    border-radius: 9px;
     background: transparent;
-    color: var(--ink-secondary);
-    font-size: 14px;
-    font-weight: 700;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    transition: all 0.14s ease;
-  }
-
-  .nav-tab:hover { background: var(--bg-subtle); color: var(--ink-primary); }
-  .nav-tab.active { background: var(--accent-cobalt); color: #FFFFFF; box-shadow: 0 2px 6px rgba(29, 78, 216, 0.25); }
-
-  .tab-panel { display: none; }
-  .tab-panel.active { display: block; }
-
-  .panel1-toolbar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 12px;
-  }
-
-  .model-select-box {
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    background: var(--bg-surface);
-    border: 1px solid var(--line-border);
-    border-radius: var(--radius-md);
-    padding: 7px 12px;
-    box-shadow: var(--shadow-card);
-  }
-
-  .model-select-label { font-size: 12.5px; font-weight: 650; color: var(--ink-muted); white-space: nowrap; }
-
-  .model-select {
+    color: var(--ink-2);
     font-size: 13px;
     font-weight: 650;
-    color: var(--ink-primary);
-    background: var(--bg-subtle);
-    border: 1px solid var(--line-strong);
-    border-radius: 7px;
-    padding: 5px 10px;
+    padding: 6px 14px;
+    border-radius: 8px;
     cursor: pointer;
+    transition: all 0.12s;
   }
 
-  .circuit-banner {
-    background: var(--bg-surface);
-    border: 1.5px solid #BFDBFE;
-    border-radius: var(--radius-lg);
-    padding: 15px 18px;
-    margin-bottom: 16px;
-    box-shadow: var(--shadow-card);
+  .nav-btn:hover { color: var(--ink); }
+  .nav-btn.active {
+    background: var(--card);
+    color: var(--ink);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
   }
 
-  .circuit-header {
+  .panel { display: none; }
+  .panel.active { display: block; }
+
+  /* Menu 1: 3 Ultra-Clean Draggable Rows */
+  .pool-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .pool-item {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    transition: border-color 0.12s, opacity 0.12s;
+  }
+
+  .pool-item.off { opacity: 0.6; }
+  .pool-item.drag-over { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1); }
+
+  .pool-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-bottom: 9px;
+    padding: 14px 16px;
+    gap: 10px;
   }
 
-  .circuit-title { font-size: 13px; font-weight: 700; color: var(--accent-cobalt); display: flex; align-items: center; gap: 7px; }
-  .pulse-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent-emerald); box-shadow: 0 0 0 4px rgba(4, 120, 87, 0.15); }
-  .circuit-updated { font-size: 12px; color: var(--ink-muted); font-family: ui-monospace, Consolas, monospace; }
-
-  .circuit-flow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 9px; }
-
-  .flow-node { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 8px; font-size: 13px; font-weight: 650; }
-  .flow-node.active { background: var(--accent-emerald-soft); color: var(--accent-emerald); border: 1px solid #A7F3D0; }
-  .flow-node.preserved { background: var(--accent-amber-soft); color: var(--accent-amber); border: 1px dashed #FCD34D; }
-  .flow-node.disabled { background: var(--accent-slate-soft); color: var(--ink-muted); border: 1px solid var(--line-border); text-decoration: line-through; }
-  .flow-arrow { color: var(--ink-muted); font-weight: 700; font-size: 14px; }
-
-  .circuit-explain { margin: 0; font-size: 13.5px; color: var(--ink-secondary); background: var(--bg-subtle); padding: 9px 12px; border-radius: 8px; }
-
-  .pool-list { display: flex; flex-direction: column; gap: 14px; }
-
-  .pool-card {
-    background: var(--bg-surface);
-    border: 1.5px solid var(--line-border);
-    border-radius: var(--radius-lg);
-    padding: 18px;
-    box-shadow: var(--shadow-card);
-    transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
-  }
-
-  .pool-card.is-active { border-color: #93C5FD; }
-  .pool-card.is-preserved { border-color: #FCD34D; background: #FFFEFA; }
-  .pool-card.is-disabled { opacity: 0.82; background: #FAFBFD; }
-  .pool-card.dragging { opacity: 0.65; box-shadow: var(--shadow-drag); border-color: var(--accent-cobalt); }
-  .pool-card.drag-over { border-color: var(--accent-cobalt); box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.15); }
-
-  .card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-  .card-left { display: flex; align-items: flex-start; gap: 12px; flex: 1; min-width: 0; }
-
-  .drag-handle {
-    cursor: grab;
-    user-select: none;
+  .pool-left {
     display: flex;
     align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .grip {
+    cursor: grab;
+    user-select: none;
+    color: var(--muted);
+    font-size: 15px;
+    padding: 0 3px;
+  }
+
+  .rank {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    font-size: 11.5px;
+    font-weight: 750;
+    display: inline-flex;
+    align-items: center;
     justify-content: center;
-    width: 34px;
-    height: 44px;
-    border-radius: 8px;
-    background: var(--bg-subtle);
-    border: 1px solid var(--line-border);
-    color: var(--ink-muted);
-    font-size: 16px;
-    font-weight: 700;
+    background: var(--subtle);
+    color: var(--muted);
     flex-shrink: 0;
   }
 
-  .drag-handle:hover { color: var(--accent-cobalt); border-color: #93C5FD; background: var(--accent-cobalt-soft); }
+  .rank.on { background: var(--blue); color: #FFF; }
 
-  .rank-pill { display: inline-flex; align-items: center; font-size: 12px; font-weight: 700; padding: 2px 9px; border-radius: 999px; margin-bottom: 5px; }
-  .rank-pill.active { background: var(--accent-cobalt); color: #FFFFFF; }
-  .rank-pill.preserved { background: var(--accent-amber-soft); color: var(--accent-amber); border: 1px solid #FCD34D; }
-  .rank-pill.disabled { background: var(--bg-subtle); color: var(--ink-muted); }
-
-  .pool-name { margin: 0; font-size: 16.5px; font-weight: 730; }
-  .pool-desc { margin: 5px 0 0; font-size: 13.5px; color: var(--ink-secondary); }
-
-  .card-controls { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-  .move-btns { display: flex; gap: 4px; }
-
-  .move-btn {
-    background: var(--bg-subtle);
-    border: 1px solid var(--line-border);
-    color: var(--ink-secondary);
-    border-radius: 7px;
-    width: 30px;
-    height: 30px;
-    font-size: 13px;
-    font-weight: 700;
-    cursor: pointer;
+  .pool-name {
+    font-size: 14.5px;
+    font-weight: 680;
   }
 
-  .move-btn:hover:not(:disabled) { background: var(--accent-cobalt-soft); color: var(--accent-cobalt); border-color: #93C5FD; }
-  .move-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+  .pool-note {
+    font-size: 11.5px;
+    color: var(--muted);
+  }
 
-  .switch-btn {
-    display: inline-flex;
+  .pool-right {
+    display: flex;
     align-items: center;
     gap: 8px;
-    padding: 6px 12px;
-    border-radius: 999px;
-    border: 1.5px solid var(--line-strong);
-    background: var(--bg-subtle);
-    color: var(--ink-secondary);
-    font-size: 13px;
-    font-weight: 700;
+    flex-shrink: 0;
+  }
+
+  .quiet-link, .quiet-btn {
+    border: none;
+    background: transparent;
+    color: var(--ink-2);
+    font-size: 12px;
+    font-weight: 550;
+    text-decoration: none;
+    padding: 4px 7px;
+    border-radius: 6px;
     cursor: pointer;
   }
 
-  .switch-btn.on { background: var(--accent-emerald-soft); border-color: #34D399; color: var(--accent-emerald); }
-  .switch-btn.locked { background: #EFF6FF; border-color: #93C5FD; color: var(--accent-cobalt); }
+  .quiet-link:hover, .quiet-btn:hover { background: var(--subtle); color: var(--blue); }
 
-  .switch-dot { width: 10px; height: 10px; border-radius: 50%; background: #94A3B8; }
-  .switch-btn.on .switch-dot { background: #059669; }
-  .switch-btn.locked .switch-dot { background: var(--accent-cobalt); }
+  .arr-group { display: inline-flex; gap: 2px; }
+  .arr-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    cursor: pointer;
+    font-size: 12px;
+  }
+  .arr-btn:hover:not(:disabled) { background: var(--subtle); color: var(--ink); }
+  .arr-btn:disabled { opacity: 0.25; cursor: default; }
 
-  .guard-row {
-    margin-top: 12px;
-    margin-left: 46px;
-    padding: 10px 12px;
-    background: var(--bg-subtle);
-    border-radius: 9px;
-    border: 1px solid var(--line-border);
+  .switch {
+    position: relative;
+    width: 40px;
+    height: 22px;
+    border-radius: 999px;
+    border: none;
+    background: #CBD5E1;
+    cursor: pointer;
+    padding: 0;
+    transition: background 0.15s;
+  }
+
+  .switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #FFF;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.15);
+    transition: transform 0.15s;
+  }
+
+  .switch.on { background: var(--green); }
+  .switch.on::after { transform: translateX(18px); }
+
+  .always-tag {
+    font-size: 12px;
+    font-weight: 650;
+    color: var(--ink-2);
+    background: var(--subtle);
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: none;
+    cursor: default;
+  }
+
+  /* Progressive Drawer (API Key only) */
+  .drawer {
+    display: none;
+    padding: 10px 16px 12px 46px;
+    border-top: 1px solid var(--subtle);
+    font-size: 12.5px;
+    color: var(--ink-2);
+  }
+
+  .drawer.open { display: block; }
+
+  .check-line {
     display: flex;
     align-items: center;
-    gap: 9px;
-    font-size: 13px;
+    gap: 7px;
+    margin-bottom: 8px;
+    cursor: pointer;
   }
 
-  .guard-row input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent-cobalt); cursor: pointer; flex-shrink: 0; }
+  .check-line input { accent-color: var(--blue); }
 
-  /* Structured 2-Group Link Footer per Card */
-  .structured-links-grid {
-    margin-top: 13px;
-    margin-left: 46px;
-    padding-top: 11px;
-    border-top: 1px dashed var(--line-border);
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-    gap: 10px;
-  }
-
-  .link-group-box {
+  .links-inline {
     display: flex;
-    flex-direction: column;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .links-inline a {
+    color: var(--blue);
+    text-decoration: none;
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .links-inline a:hover { text-decoration: underline; }
+
+  .foot-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 14px;
+  }
+
+  .status-msg {
+    font-size: 12.5px;
+    color: var(--ink-2);
+  }
+
+  .btn-save {
+    border: none;
+    background: var(--blue);
+    color: #FFF;
+    font-size: 13px;
+    font-weight: 680;
+    padding: 8px 18px;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+
+  .btn-save.clean { background: var(--subtle); color: var(--muted); }
+  .btn-save.saved { background: var(--green); color: #FFF; }
+
+  /* Menu 2: 7 Pills + 1 Clean Card */
+  .sub-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 12px;
+    flex-wrap: wrap;
+  }
+
+  .pills { display: flex; flex-wrap: wrap; gap: 6px; }
+
+  .pill {
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--ink-2);
+    font-size: 12.5px;
+    font-weight: 650;
+    padding: 5px 11px;
+    border-radius: 999px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
     gap: 5px;
   }
 
-  .link-group-title {
-    font-size: 11.5px;
-    font-weight: 700;
-    color: var(--ink-muted);
-  }
+  .pill.active { background: var(--ink); color: #FFF; border-color: var(--ink); }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
 
-  .link-pills-wrap {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .ext-link {
+  .mini-seg {
     display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    font-size: 12.5px;
-    font-weight: 600;
-    color: var(--accent-cobalt);
-    background: var(--accent-cobalt-soft);
-    border: 1px solid #DBEAFE;
-    padding: 4px 10px;
+    background: var(--subtle);
+    padding: 2px;
     border-radius: 7px;
-    text-decoration: none;
   }
 
-  .ext-link:hover { background: #DBEAFE; border-color: #93C5FD; }
-
-  /* Panel 2: 7 Agents + OS Toggle + 1-Click Install */
-  .agents-toolbar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    background: var(--bg-surface);
-    border: 1px solid var(--line-border);
-    border-radius: var(--radius-md);
-    padding: 12px 16px;
-    margin-bottom: 16px;
-    box-shadow: var(--shadow-card);
-  }
-
-  .os-switch {
-    display: inline-flex;
-    background: var(--bg-subtle);
-    padding: 3px;
-    border-radius: 8px;
-    border: 1px solid var(--line-border);
-    gap: 4px;
-  }
-
-  .os-btn {
+  .mini-seg button {
     border: none;
     background: transparent;
-    padding: 6px 12px;
-    border-radius: 6px;
-    font-size: 12.5px;
-    font-weight: 700;
-    color: var(--ink-secondary);
+    color: var(--ink-2);
+    font-size: 11.5px;
+    font-weight: 650;
+    padding: 4px 9px;
+    border-radius: 5px;
     cursor: pointer;
   }
 
-  .os-btn.active {
-    background: var(--bg-surface);
-    color: var(--accent-cobalt);
-    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
-  }
+  .mini-seg button.active { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
 
-  .agents-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); gap: 14px; }
-
-  .agent-card {
-    background: var(--bg-surface);
-    border: 1.5px solid var(--line-border);
-    border-radius: var(--radius-lg);
+  .tool-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
     padding: 16px;
-    box-shadow: var(--shadow-card);
-    display: flex;
-    flex-direction: column;
-    gap: 11px;
   }
 
-  .agent-card.recommended { border-color: #93C5FD; }
-  .agent-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
-  .agent-name { margin: 0; font-size: 17px; font-weight: 750; }
-  .agent-vendor { font-size: 12px; color: var(--ink-muted); font-weight: 600; }
+  .tool-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 14px;
+  }
 
-  .badge-installed { font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--accent-emerald-soft); color: var(--accent-emerald); border: 1px solid #A7F3D0; }
-  .badge-not-installed { font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--bg-subtle); color: var(--ink-muted); }
-  .badge-rec { font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--accent-cobalt); color: #FFFFFF; }
-  .agent-tagline { margin: 4px 0 0; font-size: 13px; color: var(--ink-secondary); }
+  .tool-title { font-size: 15.5px; font-weight: 750; display: flex; align-items: center; gap: 8px; }
+  .ok-tag { font-size: 11px; font-weight: 700; color: var(--green); background: var(--green-soft); padding: 2px 7px; border-radius: 999px; }
 
-  .cmd-group { display: flex; flex-direction: column; gap: 7px; }
+  .cmd-section { margin-bottom: 12px; }
+  .cmd-section:last-child { margin-bottom: 0; }
 
-  .cmd-box {
-    background: #F8FAFC;
-    border: 1px solid var(--line-border);
-    border-radius: 8px;
-    padding: 7px 10px;
+  .cmd-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--ink-2);
+    font-weight: 650;
+    margin-bottom: 5px;
+  }
+
+  .cmd-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 8px 10px;
   }
 
-  .cmd-meta { min-width: 0; flex: 1; }
-  .cmd-label { display: block; font-size: 11.5px; font-weight: 700; color: var(--ink-muted); margin-bottom: 2px; }
-  .cmd-code { display: block; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12.5px; color: var(--ink-primary); word-break: break-all; }
+  .cmd-row code {
+    font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+    font-size: 12.5px;
+    word-break: break-all;
+  }
 
-  .cmd-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-
-  .copy-btn, .install-cli-btn {
-    background: var(--bg-surface);
-    border: 1px solid var(--line-strong);
-    color: var(--ink-primary);
+  .act-btn {
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--ink);
     font-size: 12px;
-    font-weight: 700;
-    padding: 5px 10px;
+    font-weight: 650;
+    padding: 4px 10px;
     border-radius: 6px;
     cursor: pointer;
+    white-space: nowrap;
   }
 
-  .install-cli-btn {
-    background: var(--accent-cobalt);
-    border-color: var(--accent-cobalt);
-    color: #FFFFFF;
+  .act-btn.blue { background: var(--blue); border-color: var(--blue); color: #FFF; }
+  .act-btn.done { background: var(--green-soft); border-color: #6EE7B7; color: var(--green); }
+
+  /* Menu 3: 3 Numbers + Progressive Rows */
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-bottom: 12px;
   }
 
-  .install-cli-btn:hover { background: #1E40AF; }
-  .copy-btn:hover { background: var(--accent-cobalt-soft); color: var(--accent-cobalt); border-color: #93C5FD; }
-  .copy-btn.copied, .install-cli-btn.copied { background: var(--accent-emerald-soft); color: var(--accent-emerald); border-color: #34D399; }
-
-  .agent-links { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 6px; border-top: 1px dashed var(--line-border); }
-
-  /* Panel 3: Token Ledger */
-  .section-note {
-    background: var(--bg-surface);
-    border: 1px solid var(--line-border);
-    border-radius: var(--radius-md);
-    padding: 13px 16px;
-    margin-bottom: 16px;
-    font-size: 13.5px;
-    color: var(--ink-secondary);
-    box-shadow: var(--shadow-card);
+  .stat-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 13px 14px;
   }
 
-  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-bottom: 18px; }
-  .kpi-card { background: var(--bg-surface); border: 1.5px solid var(--line-border); border-radius: var(--radius-lg); padding: 16px 18px; box-shadow: var(--shadow-card); }
-  .kpi-card.highlight { border-color: #93C5FD; }
-  .kpi-label { font-size: 12.5px; font-weight: 700; color: var(--ink-muted); margin-bottom: 6px; }
-  .kpi-value { font-size: 26px; font-weight: 800; font-family: ui-monospace, Consolas, monospace; }
-  .kpi-sub { margin-top: 6px; font-size: 12.5px; color: var(--ink-secondary); }
+  .stat-k { font-size: 12px; color: var(--ink-2); margin-bottom: 4px; }
+  .stat-v { font-size: 21px; font-weight: 800; font-family: ui-monospace, Consolas, monospace; }
+  .stat-s { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
 
-  .ledger-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
-  .sort-group { display: inline-flex; gap: 6px; flex-wrap: wrap; }
-  .sort-btn { padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--bg-surface); color: var(--ink-secondary); font-size: 12.5px; font-weight: 650; cursor: pointer; }
-  .sort-btn.active { background: var(--accent-cobalt-soft); color: var(--accent-cobalt); border-color: #93C5FD; }
-
-  .ledger-agent-card { background: var(--bg-surface); border: 1.5px solid var(--line-border); border-radius: var(--radius-lg); padding: 18px; box-shadow: var(--shadow-card); margin-bottom: 14px; }
-  .ledger-agent-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--bg-subtle); margin-bottom: 14px; }
-  .pool-split-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-bottom: 12px; }
-  .pool-stat-box { background: #F8FAFC; border: 1px solid var(--line-border); border-radius: 10px; padding: 12px 14px; }
-  .pool-stat-title { font-size: 13px; font-weight: 750; margin-bottom: 6px; display: flex; justify-content: space-between; }
-  .stat-kv-row { display: flex; flex-wrap: wrap; gap: 10px 14px; font-size: 12.5px; color: var(--ink-secondary); }
-  .model-chips { display: flex; flex-wrap: wrap; gap: 7px; padding-top: 10px; border-top: 1px dashed var(--line-border); }
-  .model-chip { font-size: 12px; font-family: ui-monospace, Consolas, monospace; background: var(--bg-subtle); border: 1px solid var(--line-border); padding: 3px 9px; border-radius: 6px; }
-
-  .save-dock {
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: rgba(255, 255, 255, 0.95);
-    backdrop-filter: blur(8px);
-    border-top: 1px solid var(--line-strong);
-    padding: 12px 20px;
-    z-index: 50;
+  .u-item {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    margin-bottom: 8px;
   }
 
-  .save-dock.hidden { display: none; }
-  .save-dock-inner { max-width: 980px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-  .status-toast { font-size: 13.5px; font-weight: 650; color: var(--ink-secondary); }
-  .status-toast.dirty { color: var(--accent-amber); }
-  .status-toast.saved { color: var(--accent-emerald); }
-  .dock-actions { display: flex; align-items: center; gap: 10px; }
-  .reset-btn { padding: 9px 14px; border-radius: 9px; border: 1px solid var(--line-strong); background: var(--bg-surface); color: var(--ink-secondary); font-size: 13.5px; font-weight: 650; cursor: pointer; }
-  .save-btn { padding: 9px 20px; border-radius: 9px; border: none; background: var(--accent-cobalt); color: #FFFFFF; font-size: 14px; font-weight: 700; cursor: pointer; box-shadow: 0 2px 6px rgba(29, 78, 216, 0.25); }
-  .save-btn:hover { background: #1E40AF; }
+  .u-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 15px;
+  }
 
-  @media (max-width: 640px) {
-    .shell { padding: 16px 12px 135px; }
-    .agents-grid { grid-template-columns: 1fr; }
-    .card-top { flex-direction: column; }
-    .card-controls { width: 100%; justify-content: space-between; padding-left: 46px; }
-    .guard-row, .structured-links-grid { margin-left: 0; }
+  .u-more {
+    display: none;
+    padding: 10px 15px 12px;
+    border-top: 1px solid var(--subtle);
+    font-size: 12px;
+    color: var(--ink-2);
+    line-height: 1.7;
+  }
+
+  .u-more.open { display: block; }
+
+  @media (max-width: 560px) {
+    .wrap { margin: 18px auto; }
+    .top-bar { flex-direction: column; align-items: stretch; }
+    .nav { width: 100%; }
+    .nav-btn { flex: 1; text-align: center; }
+    .stats { grid-template-columns: 1fr; }
+    .drawer { padding-left: 16px; }
   }
 </style>
 </head>
 <body>
-  <main class="shell">
-    <header class="topbar">
-      <div>
-        <div class="brand-eyebrow">⚡ AGY 隐藏额度开关 · 本地可视化控制台（兼容 Windows &amp; macOS）</div>
-        <h1 class="brand-title">多资源池顺位调度 · 7大官方Agent · 双池账单</h1>
-        <p class="brand-sub">100% Google 官方合规权益，自由拖动决定每一轮先消耗哪个池子、保留哪个池子。</p>
-      </div>
+  <div class="wrap">
+    <header class="top-bar">
+      <div class="brand">⚡ AGY 额度开关</div>
+      <nav class="nav" role="tablist">
+        <button type="button" class="nav-btn active" data-tab="priority" data-testid="nav-tab-priority" role="tab">额度顺序</button>
+        <button type="button" class="nav-btn" data-tab="agents" data-testid="nav-tab-agents" role="tab">工具登录</button>
+        <button type="button" class="nav-btn" data-tab="tokens" data-testid="nav-tab-tokens" role="tab">用量统计</button>
+      </nav>
     </header>
 
-    <!-- Structured 3-Step Self-Check Bar -->
-    <section class="quick-check-strip" aria-label="官方账号与权益三步速查" data-testid="quick-check-strip">
-      <div class="quick-step-card">
-        <div class="quick-step-head">① 确认订阅档位（我是 Pro 还是 Ultra？）</div>
-        <div class="quick-step-links">
-          <a class="ext-link" href="https://one.google.com/settings" target="_blank" rel="noopener noreferrer">查当前 Google One 档位 ↗</a>
-          <a class="ext-link" href="https://one.google.com/about/google-ai-plans/" target="_blank" rel="noopener noreferrer">Pro / Ultra 权益对比 ↗</a>
-        </div>
-      </div>
-      <div class="quick-step-card">
-        <div class="quick-step-head">② 领取每月 $100 / $40 官方云赠金</div>
-        <div class="quick-step-links">
-          <a class="ext-link" href="https://developers.google.com/program/my-benefits" target="_blank" rel="noopener noreferrer">一键领取开发者月度赠金 ↗</a>
-          <a class="ext-link" href="https://console.cloud.google.com/billing" target="_blank" rel="noopener noreferrer">GCP 赠金明细与到期日 ↗</a>
-        </div>
-      </div>
-      <div class="quick-step-card">
-        <div class="quick-step-head">③ 申请 API Key 与锁死月度消费上限</div>
-        <div class="quick-step-links">
-          <a class="ext-link" href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener noreferrer">申请 API Key ↗</a>
-          <a class="ext-link" href="https://aistudio.google.com/spend" target="_blank" rel="noopener noreferrer">设 Spend 月度封顶 ↗</a>
-          <a class="ext-link" href="https://aistudio.google.com/billing" target="_blank" rel="noopener noreferrer">查赠金余额 ↗</a>
-        </div>
-      </div>
-    </section>
-
-    <nav class="nav-tabs" role="tablist" aria-label="主功能菜单">
-      <button type="button" class="nav-tab active" data-tab="priority" data-testid="nav-tab-priority" role="tab" aria-selected="true">
-        ⚡ 额度顺位与开关
-      </button>
-      <button type="button" class="nav-tab" data-tab="agents" data-testid="nav-tab-agents" role="tab" aria-selected="false">
-        🧰 7大官方Agent · 安装与登录
-      </button>
-      <button type="button" class="nav-tab" data-tab="tokens" data-testid="nav-tab-tokens" role="tab" aria-selected="false">
-        📊 双池 Token 消耗账单
-      </button>
-    </nav>
-
-    <!-- MENU 1: Priority & Switch -->
-    <section id="panel-priority" class="tab-panel active" role="tabpanel">
-      <div class="panel1-toolbar">
-        <span style="font-size:13px;color:var(--ink-muted);">↕ 按住左侧把手上下拖动（或点 ↑↓）调序；点右下角保存后，Agent 下一轮立即按新顺位调用</span>
-        <div class="model-select-box">
-          <label class="model-select-label" for="modelVariantSelect">外部池默认模型</label>
-          <select id="modelVariantSelect" class="model-select" data-testid="model-variant-select">
-            <option value="gemini-4-neon#high">Gemini 4 Neon High（推荐满血）</option>
-            <option value="gemini-4-neon">Gemini 4 Neon（标准档）</option>
-            <option value="gemini-4-carbon#high">Gemini 4 Carbon High</option>
-            <option value="gemini-4-hydrogen">Gemini 4 Hydrogen</option>
-          </select>
-        </div>
-      </div>
-
-      <section class="circuit-banner" aria-live="polite" data-testid="live-circuit-banner">
-        <div class="circuit-header">
-          <div class="circuit-title"><span class="pulse-dot"></span> 下一轮任务实际调用链路预览</div>
-          <div class="circuit-updated" id="updatedAtLabel">读取中...</div>
-        </div>
-        <div class="circuit-flow" id="circuitFlowNodes"></div>
-        <p class="circuit-explain" id="circuitPlainExplain"></p>
-      </section>
-
+    <!-- MENU 1: Priority & Switches -->
+    <section id="panel-priority" class="panel active">
       <div class="pool-list" id="poolList" data-testid="pool-card-list"></div>
+      <div class="foot-actions">
+        <div>
+          <button type="button" class="quiet-btn" id="resetBtn" data-testid="reset-default-btn">恢复默认</button>
+          <span class="status-msg" id="statusMsg" data-testid="status-toast"></span>
+        </div>
+        <button type="button" class="btn-save clean" id="saveBtn" data-testid="save-policy-btn">已生效</button>
+      </div>
     </section>
 
-    <!-- MENU 2: 7 Official Agents Hub -->
-    <section id="panel-agents" class="tab-panel" role="tabpanel">
-      <div class="agents-toolbar">
-        <div style="font-size:13.5px;color:var(--ink-secondary);">
-          💡 支持<strong>一键拉起本机终端自动安装 CLI</strong>与<strong>一键复制登录指令</strong>（已自动匹配当前系统命令行语法，也可手动切换）：
-        </div>
-        <div class="os-switch" role="group" aria-label="命令行操作系统切换">
-          <button type="button" class="os-btn" data-os="mac" id="osBtnMac" data-testid="os-btn-mac">🍎 macOS / Linux</button>
-          <button type="button" class="os-btn" data-os="win" id="osBtnWin" data-testid="os-btn-win">🪟 Windows</button>
+    <!-- MENU 2: Single Selected Agent -->
+    <section id="panel-agents" class="panel">
+      <div class="sub-bar">
+        <div class="pills" id="agentPills"></div>
+        <div class="mini-seg">
+          <button type="button" id="osWin" data-testid="os-btn-win">Windows</button>
+          <button type="button" id="osMac" data-testid="os-btn-mac">macOS</button>
         </div>
       </div>
-      <div class="agents-grid" id="agentsGrid" data-testid="agents-grid"></div>
+      <div id="agentStage" data-testid="agents-grid"></div>
     </section>
 
-    <!-- MENU 3: Dual-Pool Token Ledger -->
-    <section id="panel-tokens" class="tab-panel" role="tabpanel">
-      <div class="section-note">
-        🔒 <strong>统计边界</strong>：自动汇总本机 7 款第三方 Agent 的历史本地记录，<strong>100% 仅统计来自「Ultra 免Key直连池」与「Google API Key 赠金池」两大资源池的 Token</strong>（非此二池的其它模型已全部剔除）；用过多款工具时按顺序全部列出。
-      </div>
-
-      <div class="kpi-grid" id="tokenKpiGrid" data-testid="token-kpi-grid"></div>
-
-      <div class="ledger-toolbar">
-        <div style="font-size:13.5px;font-weight:700;" id="usedAgentsCountLabel">已产生双池消耗的工具明细</div>
-        <div class="sort-group">
-          <button type="button" class="sort-btn active" id="sortByOrderBtn" data-testid="sort-by-order-btn">按首次启用先后顺序</button>
-          <button type="button" class="sort-btn" id="sortByTokensBtn" data-testid="sort-by-tokens-btn">按总消耗从高到低</button>
-          <button type="button" class="sort-btn" id="refreshTokensBtn" data-testid="refresh-tokens-btn">↻ 刷新数据</button>
-        </div>
-      </div>
-
-      <div id="usedAgentsLedgerList" data-testid="used-agents-ledger-list"></div>
-      <div id="unusedAgentsFootnote" class="section-note" style="margin-top:14px;"></div>
+    <!-- MENU 3: Dual-Pool Tokens -->
+    <section id="panel-tokens" class="panel">
+      <div class="stats" id="kpiGrid" data-testid="token-kpi-grid"></div>
+      <div id="usageList" data-testid="used-agents-ledger-list"></div>
     </section>
-  </main>
-
-  <footer class="save-dock" id="saveDock">
-    <div class="save-dock-inner">
-      <div class="status-toast" id="statusToast" data-testid="status-toast">当前显示为已生效配置</div>
-      <div class="dock-actions">
-        <button type="button" class="reset-btn" id="resetDefaultBtn" data-testid="reset-default-btn">恢复推荐顺序</button>
-        <button type="button" class="save-btn" id="savePolicyBtn" data-testid="save-policy-btn">保存配置（下一轮立即生效）</button>
-      </div>
-    </div>
-  </footer>
+  </div>
 
 <script>
-  const POOL_META = {
-    ultra_plan: {
-      title: "Ultra 免 Key 直连套餐池（7 大第三方 Agent 独立月度池）",
-      desc: "Google 官方给 OpenCode、OpenClaw、fx、Pi 等 7 款工具单独开的免 Key 满血池，完全不扣 AGY 自身周限额；满 7 天登录到期时会自动无缝接力并弹桌面提醒重登。",
-      applyGroupTitle: "资格核验与官方接入",
-      applyLinks: [
-        { label: "查我是 Pro 还是 Ultra ↗", url: "https://one.google.com/settings" },
-        { label: "开通/升级 Google AI Ultra ↗", url: "https://one.google.com/about/google-ai-plans/" }
-      ],
-      manageGroupTitle: "第三方连接与权限管理",
-      manageLinks: [
-        { label: "7 大 Agent 官方接入文档 (ai.dev/connect) ↗", url: "https://ai.dev/connect" },
-        { label: "管理/续期已连接的第三方应用 ↗", url: "https://myaccount.google.com/connections" }
-      ]
-    },
-    api_key: {
-      title: "API Key 池（含每月赠送的 $100 / $140 开发者云赠金）",
-      desc: "通过 AI Studio API Key 抵扣每月赠送的 $100（Ultra）/ $40（Pro）GCP 赠金；需要把 API Key 留给其它场景时，可随时关闭它或将它拖到 AGY 后面保留不消耗。",
-      applyGroupTitle: "领赠金与申请密钥",
-      applyLinks: [
-        { label: "一键领取每月 $100/$40 赠金 ↗", url: "https://developers.google.com/program/my-benefits" },
-        { label: "申请/管理 AI Studio API Key ↗", url: "https://aistudio.google.com/api-keys" }
-      ],
-      manageGroupTitle: "额度上限与余额查询",
-      manageLinks: [
-        { label: "查看/设置 Spend 月度消费封顶 ↗", url: "https://aistudio.google.com/spend" },
-        { label: "查可用赠金与预存余额 (Billing) ↗", url: "https://aistudio.google.com/billing" },
-        { label: "GCP 赠金明细总表 ↗", url: "https://console.cloud.google.com/billing" }
-      ]
-    },
-    agy_native: {
-      title: "AGY 自有套餐额度（Antigravity 客户端内置模型）",
-      desc: "保底必选项（锁定开启不可关），支持自由拖动顺位：拖到第 1 位即全程只用 AGY；拖到 API Key 前面即可优先用 AGY、把 API Key 完整留存。",
-      applyGroupTitle: "客户端与套餐说明",
-      applyLinks: [
-        { label: "Antigravity 官方网站与额度说明 ↗", url: "https://antigravity.google/" }
-      ],
-      manageGroupTitle: "订阅账单周期",
-      manageLinks: [
-        { label: "查看 Google One 续订与账单日 ↗", url: "https://one.google.com/settings" }
-      ]
-    }
+  const NAMES = {
+    ultra_plan: "Ultra 免 Key 直连",
+    api_key: "API Key 赠金池",
+    agy_native: "AGY 自有额度"
   };
 
-  let state = { modelVariant: "gemini-4-neon#high", updatedAt: "", pools: [] };
-  let agentsCatalog = [];
-  let selectedOs = "win";
-  let tokenLedger = null;
-  let tokenSortMode = "order";
-  let dragSrcIndex = null;
+  let state = { modelVariant: "gemini-4-neon#high", pools: [] };
+  let dirty = false;
+  let apiDrawerOpen = false;
+  let agents = [];
+  let curAgentId = "opencode";
+  let curOs = "win";
+  let curLogin = "ultra";
+  let ledger = null;
+  let openUsage = {};
+  let dragIdx = null;
 
-  function formatCompactCn(n) {
-    const num = Number(n || 0);
-    if (num >= 100000000) return (num / 100000000).toFixed(2) + " 亿";
-    if (num >= 10000) return (num / 10000).toFixed(1) + " 万";
-    return num.toLocaleString("zh-CN");
+  function fmt(n) {
+    const v = Number(n || 0);
+    if (v >= 1e8) return (v / 1e8).toFixed(2) + " 亿";
+    if (v >= 1e4) return (v / 1e4).toFixed(1) + " 万";
+    return v.toLocaleString("zh-CN");
   }
 
-  function formatExact(n) {
-    return Number(n || 0).toLocaleString("zh-CN");
-  }
-
-  async function copyTextWithFeedback(text, btnEl) {
+  async function copy(txt, btn) {
     try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
-      }
-      const oldText = btnEl.textContent;
-      btnEl.classList.add("copied");
-      btnEl.textContent = "✓ 已复制";
-      setTimeout(() => {
-        btnEl.classList.remove("copied");
-        btnEl.textContent = oldText;
-      }, 1500);
-    } catch (e) {
-      btnEl.textContent = "复制失败";
+      await navigator.clipboard.writeText(txt);
+    } catch (_) {
+      const t = document.createElement("textarea");
+      t.value = txt; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove();
     }
+    const old = btn.textContent;
+    btn.classList.add("done");
+    btn.textContent = "已复制";
+    setTimeout(() => { btn.classList.remove("done"); btn.textContent = old; }, 1200);
   }
 
-  function setOsMode(osMode) {
-    selectedOs = osMode === "mac" ? "mac" : "win";
-    document.getElementById("osBtnMac").classList.toggle("active", selectedOs === "mac");
-    document.getElementById("osBtnWin").classList.toggle("active", selectedOs === "win");
-    renderAgentsCatalog();
-  }
-
-  document.getElementById("osBtnMac").addEventListener("click", () => setOsMode("mac"));
-  document.getElementById("osBtnWin").addEventListener("click", () => setOsMode("win"));
-
-  document.querySelectorAll(".nav-tab").forEach(tabBtn => {
-    tabBtn.addEventListener("click", () => {
-      const target = tabBtn.getAttribute("data-tab");
-      document.querySelectorAll(".nav-tab").forEach(b => {
-        const active = b.getAttribute("data-tab") === target;
-        b.classList.toggle("active", active);
-        b.setAttribute("aria-selected", String(active));
-      });
-      document.querySelectorAll(".tab-panel").forEach(p => {
-        p.classList.toggle("active", p.id === `panel-${target}`);
-      });
-      document.getElementById("saveDock").classList.toggle("hidden", target !== "priority");
-      if (target === "tokens" && !tokenLedger) loadTokenLedger();
+  document.querySelectorAll(".nav-btn").forEach(b => {
+    b.addEventListener("click", () => {
+      const tab = b.dataset.tab;
+      document.querySelectorAll(".nav-btn").forEach(x => x.classList.toggle("active", x.dataset.tab === tab));
+      document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === `panel-${tab}`));
+      if (tab === "tokens" && !ledger) loadTokens();
     });
   });
 
   function computeChain(pools) {
-    const out = [];
-    let agyReached = false;
-    let activeIdx = 0;
-    pools.forEach((p, i) => {
-      const enabled = p.id === "agy_native" ? true : Boolean(p.enabled);
-      if (!enabled) {
-        out.push({ ...p, index: i, status: "disabled", activeOrder: null });
-      } else if (agyReached) {
-        out.push({ ...p, index: i, status: "preserved", activeOrder: null });
-      } else {
-        activeIdx += 1;
-        out.push({ ...p, index: i, status: "active", activeOrder: activeIdx });
-        if (p.id === "agy_native") agyReached = true;
-      }
+    let agySeen = false, n = 0;
+    return pools.map((p, i) => {
+      const on = p.id === "agy_native" ? true : Boolean(p.enabled);
+      if (!on) return { ...p, i, mode: "off", order: null };
+      if (agySeen) return { ...p, i, mode: "hold", order: null };
+      n += 1;
+      if (p.id === "agy_native") agySeen = true;
+      return { ...p, i, mode: "on", order: n };
     });
-    return out;
   }
 
-  function markDirty(msg) {
-    const toast = document.getElementById("statusToast");
-    toast.className = "status-toast dirty";
-    toast.textContent = msg || "已调整顺位或开关，请点击右侧「保存配置」立即生效";
+  function markDirty(flag, msg = "") {
+    dirty = flag;
+    const btn = document.getElementById("saveBtn");
+    document.getElementById("statusMsg").textContent = msg;
+    btn.className = flag ? "btn-save" : "btn-save clean";
+    btn.textContent = flag ? "保存" : "已生效";
   }
 
-  function renderCircuit() {
-    const chain = computeChain(state.pools);
-    const flowEl = document.getElementById("circuitFlowNodes");
-    flowEl.innerHTML = "";
-    const shortName = { ultra_plan: "Ultra 免Key直连池", api_key: "API Key（赠金/密钥）", agy_native: "AGY 自有额度" };
-
-    chain.forEach((item, idx) => {
-      if (idx > 0) {
-        const arrow = document.createElement("span");
-        arrow.className = "flow-arrow";
-        arrow.textContent = "→";
-        flowEl.appendChild(arrow);
-      }
-      const badge = document.createElement("span");
-      if (item.status === "active") {
-        badge.className = "flow-node active";
-        badge.textContent = `第 ${item.activeOrder} 顺位：${shortName[item.id]}`;
-      } else if (item.status === "preserved") {
-        badge.className = "flow-node preserved";
-        badge.textContent = `保留不消耗：${shortName[item.id]}`;
-      } else {
-        badge.className = "flow-node disabled";
-        badge.textContent = `已关闭：${shortName[item.id]}`;
-      }
-      flowEl.appendChild(badge);
-    });
-
-    const activeOnes = chain.filter(c => c.status === "active");
-    const preservedOnes = chain.filter(c => c.status === "preserved");
-    const explainEl = document.getElementById("circuitPlainExplain");
-
-    if (activeOnes.length === 1 && activeOnes[0].id === "agy_native") {
-      const extra = preservedOnes.length > 0
-        ? `（排在 AGY 后面的 ${preservedOnes.map(p => shortName[p.id]).join("、")} 不会被调用，额度完整保留）`
-        : "（外部资源池均已关闭，不再尝试外部调用）";
-      explainEl.textContent = `下一轮任务将直接由 AGY 自有额度完成 ${extra}。`;
-    } else {
-      const stepsText = activeOnes.map((a, idx) =>
-        idx === 0 ? `优先调用「${shortName[a.id]}」` : `不可用时 0 打断切到「${shortName[a.id]}」（7 天登录到期会同步弹桌面显性提醒重登）`
-      ).join("，");
-      const preserveNote = preservedOnes.length > 0
-        ? `；排在 AGY 后面的「${preservedOnes.map(p => shortName[p.id]).join("、")}」将被完整保留不消耗。`
-        : "。";
-      explainEl.textContent = `下一轮任务将${stepsText}${preserveNote}`;
-    }
-
-    document.getElementById("updatedAtLabel").textContent = state.updatedAt ? `上次保存: ${state.updatedAt}` : "";
+  function move(from, to) {
+    if (to < 0 || to >= state.pools.length || from === to) return;
+    const arr = [...state.pools];
+    const [m] = arr.splice(from, 1);
+    arr.splice(to, 0, m);
+    state.pools = arr;
+    markDirty(true);
+    renderPools();
   }
 
-  function movePool(fromIdx, toIdx) {
-    if (toIdx < 0 || toIdx >= state.pools.length || fromIdx === toIdx) return;
-    const copy = [...state.pools];
-    const [moved] = copy.splice(fromIdx, 1);
-    copy.splice(toIdx, 0, moved);
-    state.pools = copy;
-    markDirty();
-    renderPriorityPanel();
-  }
-
-  function renderCards() {
-    const listEl = document.getElementById("poolList");
-    listEl.innerHTML = "";
+  function renderPools() {
+    const el = document.getElementById("poolList");
+    el.innerHTML = "";
     const chain = computeChain(state.pools);
 
     chain.forEach((item, idx) => {
-      const meta = POOL_META[item.id];
-      const card = document.createElement("article");
-      card.className = `pool-card is-${item.status}`;
-      card.setAttribute("draggable", "true");
-      card.setAttribute("data-pool-id", item.id);
-      card.setAttribute("data-testid", `pool-card-${item.id}`);
+      const div = document.createElement("div");
+      div.className = `pool-item ${item.mode === "off" ? "off" : ""}`;
+      div.draggable = true;
+      div.setAttribute("data-testid", `pool-card-${item.id}`);
 
-      card.addEventListener("dragstart", (e) => {
-        dragSrcIndex = idx;
-        card.classList.add("dragging");
-        e.dataTransfer.effectAllowed = "move";
-        e.dataTransfer.setData("text/plain", String(idx));
-      });
-      card.addEventListener("dragend", () => {
-        dragSrcIndex = null;
-        card.classList.remove("dragging");
-        document.querySelectorAll(".pool-card").forEach(el => el.classList.remove("drag-over"));
-      });
-      card.addEventListener("dragover", (e) => { e.preventDefault(); card.classList.add("drag-over"); });
-      card.addEventListener("dragleave", () => card.classList.remove("drag-over"));
-      card.addEventListener("drop", (e) => {
+      div.addEventListener("dragstart", e => { dragIdx = idx; e.dataTransfer.setData("text/plain", String(idx)); });
+      div.addEventListener("dragover", e => { e.preventDefault(); div.classList.add("drag-over"); });
+      div.addEventListener("dragleave", () => div.classList.remove("drag-over"));
+      div.addEventListener("drop", e => {
         e.preventDefault();
-        card.classList.remove("drag-over");
-        const from = dragSrcIndex !== null ? dragSrcIndex : Number(e.dataTransfer.getData("text/plain"));
-        if (!Number.isNaN(from) && from !== idx) movePool(from, idx);
+        div.classList.remove("drag-over");
+        const from = dragIdx !== null ? dragIdx : Number(e.dataTransfer.getData("text/plain"));
+        if (!Number.isNaN(from)) move(from, idx);
       });
 
-      let rankLabel = "";
-      if (item.status === "active") {
-        rankLabel = `<span class="rank-pill active" data-testid="rank-pill-${item.id}">第 ${item.activeOrder} 顺位出场</span>`;
-      } else if (item.status === "preserved") {
-        rankLabel = `<span class="rank-pill preserved" data-testid="rank-pill-${item.id}">排在 AGY 之后 · 额度自动保留</span>`;
-      } else {
-        rankLabel = `<span class="rank-pill disabled" data-testid="rank-pill-${item.id}">已关闭 · 不参与调用</span>`;
+      const isAgy = item.id === "agy_native";
+      const isApi = item.id === "api_key";
+      const isUltra = item.id === "ultra_plan";
+      const isOn = isAgy ? true : Boolean(item.enabled);
+      const note = item.mode === "hold" ? `<span class="pool-note">排在 AGY 后·留存不用</span>` : "";
+
+      let extraRight = "";
+      if (isUltra) {
+        extraRight = `<a class="quiet-link" href="https://one.google.com/settings" target="_blank" rel="noopener noreferrer">查档位 ↗</a>`;
+      } else if (isApi) {
+        extraRight = `<button type="button" class="quiet-btn" data-act="drawer" data-testid="drawer-btn-api_key">设置 ${apiDrawerOpen ? "▴" : "▾"}</button>`;
       }
 
-      const isLocked = item.id === "agy_native";
-      const isOn = isLocked ? true : Boolean(item.enabled);
-      const toggleClass = isLocked ? "switch-btn locked" : (isOn ? "switch-btn on" : "switch-btn");
-      const toggleText = isLocked ? "🔒 常驻开启（不可关）" : (isOn ? "已开启" : "已关闭");
+      const toggleHtml = isAgy
+        ? `<button type="button" class="always-tag" data-act="toggle" data-testid="toggle-agy_native" aria-pressed="true">常驻</button>`
+        : `<button type="button" class="switch ${isOn ? "on" : ""}" data-act="toggle" data-testid="toggle-${item.id}" aria-pressed="${isOn}"></button>`;
 
-      const guardHtml = item.id === "api_key" ? `
-        <label class="guard-row" data-testid="prepay-guard-row">
-          <input type="checkbox" data-testid="prepay-guard-checkbox" ${item.protectPrepayCash !== false ? "checked" : ""} />
-          <span><strong>保护自费预存零钱</strong>：当官方 $100/$40 赠金用完为 $0 时保持关闭，防止月度封顶清零后误扣 Prepay 余额</span>
-        </label>
+      const drawerHtml = isApi ? `
+        <div class="drawer ${apiDrawerOpen ? "open" : ""}" data-testid="drawer-api_key">
+          <label class="check-line">
+            <input type="checkbox" data-testid="prepay-guard-checkbox" ${item.protectPrepayCash !== false ? "checked" : ""} />
+            <span>赠金为 $0 时禁扣自费余额</span>
+          </label>
+          <div class="links-inline">
+            <a href="https://developers.google.com/program/my-benefits" target="_blank" rel="noopener noreferrer">领赠金 ↗</a>
+            <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener noreferrer">拿 API Key ↗</a>
+            <a href="https://aistudio.google.com/spend" target="_blank" rel="noopener noreferrer">设消费封顶 ↗</a>
+            <a href="https://aistudio.google.com/billing" target="_blank" rel="noopener noreferrer">查余额 ↗</a>
+          </div>
+        </div>
       ` : "";
 
-      const applyLinksHtml = meta.applyLinks.map(lk => `<a class="ext-link" href="${lk.url}" target="_blank" rel="noopener noreferrer">${lk.label}</a>`).join("");
-      const manageLinksHtml = meta.manageLinks.map(lk => `<a class="ext-link" href="${lk.url}" target="_blank" rel="noopener noreferrer">${lk.label}</a>`).join("");
-
-      card.innerHTML = `
-        <div class="card-top">
-          <div class="card-left">
-            <div class="drag-handle" title="按住上下拖动调整顺位" aria-label="按住上下拖动">⋮⋮</div>
-            <div>
-              ${rankLabel}
-              <h2 class="pool-name">${meta.title}</h2>
-              <p class="pool-desc">${meta.desc}</p>
-            </div>
+      div.innerHTML = `
+        <div class="pool-bar">
+          <div class="pool-left">
+            <span class="grip" title="拖动排序">⋮⋮</span>
+            <span class="rank ${item.mode === "on" ? "on" : ""}">${item.order || "–"}</span>
+            <span class="pool-name">${NAMES[item.id]}</span>
+            ${note}
           </div>
-          <div class="card-controls">
-            <div class="move-btns">
-              <button type="button" class="move-btn" data-action="up" data-testid="move-up-${item.id}" title="上移一位" ${idx === 0 ? "disabled" : ""}>↑</button>
-              <button type="button" class="move-btn" data-action="down" data-testid="move-down-${item.id}" title="下移一位" ${idx === chain.length - 1 ? "disabled" : ""}>↓</button>
-            </div>
-            <button type="button" class="${toggleClass}" data-action="toggle" data-testid="toggle-${item.id}" aria-pressed="${isOn}">
-              <span class="switch-dot"></span>
-              <span>${toggleText}</span>
-            </button>
+          <div class="pool-right">
+            ${extraRight}
+            <span class="arr-group">
+              <button type="button" class="arr-btn" data-act="up" data-testid="move-up-${item.id}" ${idx === 0 ? "disabled" : ""}>↑</button>
+              <button type="button" class="arr-btn" data-act="down" data-testid="move-down-${item.id}" ${idx === chain.length - 1 ? "disabled" : ""}>↓</button>
+            </span>
+            ${toggleHtml}
           </div>
         </div>
-        ${guardHtml}
-        <div class="structured-links-grid">
-          <div class="link-group-box">
-            <span class="link-group-title">${meta.applyGroupTitle}</span>
-            <div class="link-pills-wrap">${applyLinksHtml}</div>
-          </div>
-          <div class="link-group-box">
-            <span class="link-group-title">${meta.manageGroupTitle}</span>
-            <div class="link-pills-wrap">${manageLinksHtml}</div>
-          </div>
-        </div>
+        ${drawerHtml}
       `;
 
-      card.querySelector('[data-action="up"]').addEventListener("click", () => movePool(idx, idx - 1));
-      card.querySelector('[data-action="down"]').addEventListener("click", () => movePool(idx, idx + 1));
-      card.querySelector('[data-action="toggle"]').addEventListener("click", () => {
-        if (isLocked) {
-          const toast = document.getElementById("statusToast");
-          toast.className = "status-toast dirty";
-          toast.textContent = "提示：AGY 自有额度作为保底必选项常驻开启；你可通过上下拖动决定它排第几顺位出场。";
-          return;
-        }
+      div.querySelector('[data-act="up"]').addEventListener("click", () => move(idx, idx - 1));
+      div.querySelector('[data-act="down"]').addEventListener("click", () => move(idx, idx + 1));
+      div.querySelector('[data-act="toggle"]').addEventListener("click", () => {
+        if (isAgy) return;
         state.pools[idx].enabled = !state.pools[idx].enabled;
-        markDirty();
-        renderPriorityPanel();
+        markDirty(true);
+        renderPools();
       });
 
-      if (item.id === "api_key") {
-        card.querySelector('[data-testid="prepay-guard-checkbox"]').addEventListener("change", (ev) => {
-          state.pools[idx].protectPrepayCash = ev.target.checked;
-          markDirty();
+      if (isApi) {
+        div.querySelector('[data-act="drawer"]').addEventListener("click", () => {
+          apiDrawerOpen = !apiDrawerOpen;
+          renderPools();
+        });
+        div.querySelector('[data-testid="prepay-guard-checkbox"]').addEventListener("change", e => {
+          state.pools[idx].protectPrepayCash = e.target.checked;
+          markDirty(true);
         });
       }
-      listEl.appendChild(card);
+      el.appendChild(div);
     });
   }
 
-  function renderPriorityPanel() {
-    document.getElementById("modelVariantSelect").value = state.modelVariant || "gemini-4-neon#high";
-    renderCircuit();
-    renderCards();
-  }
+  function renderAgents() {
+    const pills = document.getElementById("agentPills");
+    const stage = document.getElementById("agentStage");
+    pills.innerHTML = "";
+    stage.innerHTML = "";
+    if (!agents.length) return;
 
-  function renderAgentsCatalog() {
-    const grid = document.getElementById("agentsGrid");
-    grid.innerHTML = "";
-    const osLabel = selectedOs === "mac" ? "macOS / Linux" : "Windows";
+    const cur = agents.find(a => a.id === curAgentId) || agents[0];
+    curAgentId = cur.id;
 
-    agentsCatalog.forEach((ag, index) => {
-      const card = document.createElement("article");
-      card.className = `agent-card ${ag.recommended ? "recommended" : ""}`;
-      card.setAttribute("data-testid", `agent-card-${ag.id}`);
-
-      const installCmd = selectedOs === "mac" ? ag.installCmdMac : ag.installCmdWin;
-      const installBadge = ag.installed
-        ? `<span class="badge-installed" data-testid="installed-badge-${ag.id}">✅ 本机已安装</span>`
-        : `<span class="badge-not-installed">未检测到本地命令</span>`;
-      const recBadge = ag.recommended ? `<span class="badge-rec">主力推荐</span>` : "";
-      const ghLabel = ag.githubLabel || "GitHub 仓库 ↗";
-
-      card.innerHTML = `
-        <div>
-          <div class="agent-title-row">
-            <h3 class="agent-name">${index + 1}. ${ag.name}</h3>
-            <span class="agent-vendor">by ${ag.vendor}</span>
-            ${recBadge}
-            ${installBadge}
-          </div>
-          <p class="agent-tagline">${ag.tagline}</p>
-        </div>
-
-        <div class="cmd-group">
-          <div class="cmd-box">
-            <div class="cmd-meta">
-              <span class="cmd-label">${osLabel} 安装命令</span>
-              <code class="cmd-code">${installCmd}</code>
-            </div>
-            <div class="cmd-actions">
-              <button type="button" class="copy-btn" data-copy="${encodeURIComponent(installCmd)}" data-testid="copy-install-${ag.id}">复制</button>
-              <button type="button" class="install-cli-btn" data-install-id="${ag.id}" data-testid="auto-install-${ag.id}">⚡ 一键安装</button>
-            </div>
-          </div>
-
-          <div class="cmd-box">
-            <div class="cmd-meta">
-              <span class="cmd-label" style="color:var(--accent-cobalt);">Ultra 免 Key 直连池登录命令（池子 ①）</span>
-              <code class="cmd-code">${ag.ultraLoginCmd}</code>
-            </div>
-            <div class="cmd-actions">
-              <button type="button" class="copy-btn" data-copy="${encodeURIComponent(ag.ultraLoginCmd)}" data-testid="copy-ultra-login-${ag.id}">复制登录</button>
-            </div>
-          </div>
-
-          <div class="cmd-box">
-            <div class="cmd-meta">
-              <span class="cmd-label" style="color:var(--accent-emerald);">Pro / Ultra 赠金 API Key 登录（池子 ②）</span>
-              <code class="cmd-code">${ag.apiLoginCmd}</code>
-            </div>
-            <div class="cmd-actions">
-              <button type="button" class="copy-btn" data-copy="${encodeURIComponent(ag.apiLoginCmd)}" data-testid="copy-api-login-${ag.id}">复制登录</button>
-            </div>
-          </div>
-        </div>
-
-        <div style="font-size:12px;color:var(--ink-muted);">说明：${ag.loginNote}</div>
-
-        <div class="agent-links">
-          <a class="ext-link" href="${ag.website}" target="_blank" rel="noopener noreferrer">官方网站 ↗</a>
-          <a class="ext-link" href="${ag.github}" target="_blank" rel="noopener noreferrer">${ghLabel}</a>
-        </div>
-      `;
-
-      card.querySelectorAll(".copy-btn").forEach(btn => {
-        btn.addEventListener("click", () => copyTextWithFeedback(decodeURIComponent(btn.getAttribute("data-copy")), btn));
-      });
-
-      const instBtn = card.querySelector("[data-install-id]");
-      instBtn.addEventListener("click", async () => {
-        instBtn.disabled = true;
-        const orig = instBtn.textContent;
-        instBtn.textContent = "拉起终端中...";
-        try {
-          const resp = await fetch("/api/install-agent", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ agentId: ag.id })
-          });
-          const res = await resp.json();
-          if (res.ok) {
-            instBtn.classList.add("copied");
-            instBtn.textContent = "✓ 已在终端启动";
-          } else {
-            instBtn.textContent = "请复制命令安装";
-          }
-        } catch (e) {
-          instBtn.textContent = "请复制命令安装";
-        } finally {
-          setTimeout(() => {
-            instBtn.disabled = false;
-            instBtn.classList.remove("copied");
-            instBtn.textContent = orig;
-          }, 2500);
-        }
-      });
-
-      grid.appendChild(card);
+    agents.forEach(a => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `pill ${a.id === cur.id ? "active" : ""}`;
+      b.setAttribute("data-testid", `agent-pill-${a.id}`);
+      b.innerHTML = `${a.installed ? '<span class="dot"></span>' : ""}${a.name}`;
+      b.addEventListener("click", () => { curAgentId = a.id; renderAgents(); });
+      pills.appendChild(b);
     });
-  }
 
-  function renderTokenLedger() {
-    if (!tokenLedger) return;
-    const kpiGrid = document.getElementById("tokenKpiGrid");
-    const uPool = tokenLedger.pools.ultra_plan;
-    const aPool = tokenLedger.pools.api_key;
+    const instCmd = curOs === "mac" ? cur.installCmdMac : cur.installCmdWin;
+    const logCmd = curLogin === "ultra" ? cur.ultraLoginCmd : cur.apiLoginCmd;
 
-    kpiGrid.innerHTML = `
-      <div class="kpi-card highlight" data-testid="kpi-grand-total">
-        <div class="kpi-label">双池历史累计总消耗 Token</div>
-        <div class="kpi-value">${formatCompactCn(tokenLedger.grandTotalTokens)}</div>
-        <div class="kpi-sub">精确 ${formatExact(tokenLedger.grandTotalTokens)} Tokens · 共 ${formatExact(tokenLedger.grandTotalSessions)} 个会话 / ${formatExact(tokenLedger.grandTotalTurns)} 轮</div>
-      </div>
-      <div class="kpi-card" data-testid="kpi-ultra-pool">
-        <div class="kpi-label" style="color:var(--accent-cobalt);">池子 ①：Ultra 免 Key 直连池累计</div>
-        <div class="kpi-value" style="color:var(--accent-cobalt);">${formatCompactCn(uPool.totalTokens)}</div>
-        <div class="kpi-sub">输入 ${formatCompactCn(uPool.inputTokens)} · 输出/思考 ${formatCompactCn(uPool.outputTokens + uPool.reasoningTokens)} · 缓存读 ${formatCompactCn(uPool.cacheReadTokens)} · 账单 $0.00</div>
-      </div>
-      <div class="kpi-card" data-testid="kpi-api-pool">
-        <div class="kpi-label" style="color:var(--accent-emerald);">池子 ②：API Key 赠金池累计</div>
-        <div class="kpi-value" style="color:var(--accent-emerald);">${formatCompactCn(aPool.totalTokens)}</div>
-        <div class="kpi-sub">输入 ${formatCompactCn(aPool.inputTokens)} · 输出/思考 ${formatCompactCn(aPool.outputTokens + aPool.reasoningTokens)} · 缓存读 ${formatCompactCn(aPool.cacheReadTokens)} · 赠金抵扣估值 $${aPool.estimatedUsd.toFixed(2)}</div>
+    stage.innerHTML = `
+      <div class="tool-card" data-testid="agent-card-${cur.id}">
+        <div class="tool-head">
+          <div class="tool-title">
+            <span>${cur.name}</span>
+            ${cur.installed ? `<span class="ok-tag" data-testid="installed-badge-${cur.id}">已安装</span>` : ""}
+          </div>
+          <a class="quiet-link" href="${cur.website}" target="_blank" rel="noopener noreferrer">官网 ↗</a>
+        </div>
+
+        <div class="cmd-section">
+          <div class="cmd-top"><span>1. 安装</span></div>
+          <div class="cmd-row">
+            <code data-testid="install-cmd-text">${instCmd}</code>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="act-btn" id="cpInst" data-testid="copy-install-${cur.id}">复制</button>
+              <button type="button" class="act-btn blue" id="runInst" data-testid="auto-install-${cur.id}">安装</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="cmd-section">
+          <div class="cmd-top">
+            <span>2. 登录</span>
+            <div class="mini-seg">
+              <button type="button" class="${curLogin === "ultra" ? "active" : ""}" id="lgUltra" data-testid="login-mode-ultra">Ultra 免 Key</button>
+              <button type="button" class="${curLogin === "api" ? "active" : ""}" id="lgApi" data-testid="login-mode-api">API Key</button>
+            </div>
+          </div>
+          <div class="cmd-row">
+            <code data-testid="login-cmd-text">${logCmd}</code>
+            <button type="button" class="act-btn" id="cpLog" data-testid="copy-login-${cur.id}">复制</button>
+          </div>
+        </div>
       </div>
     `;
 
-    const listEl = document.getElementById("usedAgentsLedgerList");
-    listEl.innerHTML = "";
+    document.getElementById("cpInst").addEventListener("click", e => copy(instCmd, e.currentTarget));
+    document.getElementById("cpLog").addEventListener("click", e => copy(logCmd, e.currentTarget));
+    document.getElementById("lgUltra").addEventListener("click", () => { curLogin = "ultra"; renderAgents(); });
+    document.getElementById("lgApi").addEventListener("click", () => { curLogin = "api"; renderAgents(); });
+    document.getElementById("runInst").addEventListener("click", async e => {
+      const b = e.currentTarget;
+      b.disabled = true; b.textContent = "启动中";
+      try {
+        const r = await fetch("/api/install-agent", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agentId: cur.id }) });
+        const d = await r.json();
+        b.textContent = d.ok ? "已启动" : "请复制";
+      } catch (_) { b.textContent = "请复制"; }
+      setTimeout(() => { b.disabled = false; b.textContent = "安装"; }, 1800);
+    });
+  }
 
-    const sorted = [...tokenLedger.usedAgents];
-    if (tokenSortMode === "tokens") {
-      sorted.sort((a, b) => b.totalTokens - a.totalTokens);
-    } else {
-      sorted.sort((a, b) => (a.firstUsedMs || 9999999999999) - (b.firstUsedMs || 9999999999999));
-    }
+  function setOs(os) {
+    curOs = os === "mac" ? "mac" : "win";
+    document.getElementById("osWin").classList.toggle("active", curOs === "win");
+    document.getElementById("osMac").classList.toggle("active", curOs === "mac");
+    renderAgents();
+  }
 
-    document.getElementById("usedAgentsCountLabel").textContent =
-      `已产生双池消耗的第三方 Agent（共 ${sorted.length} 款 · 扫描时间 ${tokenLedger.scannedAt}）`;
+  document.getElementById("osWin").addEventListener("click", () => setOs("win"));
+  document.getElementById("osMac").addEventListener("click", () => setOs("mac"));
 
-    if (sorted.length === 0) {
-      listEl.innerHTML = `<div class="section-note">本机暂未检出这两大 Google 资源池的历史记录；使用任一支持工具调用一次后会自动按序展示。</div>`;
-    } else {
-      sorted.forEach((ag, idx) => {
-        const up = ag.pools.ultra_plan;
-        const ap = ag.pools.api_key;
-        const chipsHtml = (ag.modelList || []).map(m => {
-          const pTag = m.pool === "ultra_plan" ? "Ultra直连" : "API赠金";
-          return `<span class="model-chip">[${pTag}] ${m.model}: ${formatCompactCn(m.totalTokens)} (${m.turns}轮)</span>`;
-        }).join("");
+  function renderTokens() {
+    if (!ledger) return;
+    const u = ledger.pools.ultra_plan, a = ledger.pools.api_key;
+    document.getElementById("kpiGrid").innerHTML = `
+      <div class="stat-card" data-testid="kpi-grand-total">
+        <div class="stat-k">合计</div>
+        <div class="stat-v">${fmt(ledger.grandTotalTokens)}</div>
+        <div class="stat-s">${ledger.grandTotalSessions} 会话</div>
+      </div>
+      <div class="stat-card" data-testid="kpi-ultra-pool">
+        <div class="stat-k">Ultra 直连</div>
+        <div class="stat-v" style="color:var(--blue);">${fmt(u.totalTokens)}</div>
+        <div class="stat-s">$0.00</div>
+      </div>
+      <div class="stat-card" data-testid="kpi-api-pool">
+        <div class="stat-k">API 赠金</div>
+        <div class="stat-v" style="color:var(--green);">${fmt(a.totalTokens)}</div>
+        <div class="stat-s">抵扣 $${a.estimatedUsd.toFixed(2)}</div>
+      </div>
+    `;
 
-        const box = document.createElement("article");
-        box.className = "ledger-agent-card";
-        box.setAttribute("data-testid", `ledger-agent-${ag.id}`);
-        box.innerHTML = `
-          <div class="ledger-agent-head">
-            <div>
-              <span class="rank-pill active" style="margin-right:6px;">#${idx + 1}</span>
-              <strong style="font-size:17px;">${ag.name}</strong>
-              <span style="font-size:12.5px;color:var(--ink-muted);margin-left:6px;">${ag.vendor}</span>
-              <div style="font-size:12px;color:var(--ink-muted);margin-top:3px;">
-                记录区间：${ag.firstUsedAt || "-"} 至 ${ag.lastUsedAt || "-"} · ${formatExact(ag.totalSessions)} 个会话 / ${formatExact(ag.totalTurns)} 轮
-              </div>
-            </div>
-            <div style="text-align:right;">
-              <div style="font-size:12px;color:var(--ink-muted);">该工具双池合计</div>
-              <div style="font-size:21px;font-weight:800;font-family:ui-monospace,Consolas,monospace;color:var(--accent-cobalt);">
-                ${formatCompactCn(ag.totalTokens)} <span style="font-size:12px;font-weight:600;">(${formatExact(ag.totalTokens)})</span>
-              </div>
-            </div>
+    const list = document.getElementById("usageList");
+    list.innerHTML = "";
+    (ledger.usedAgents || []).forEach(ag => {
+      const open = Boolean(openUsage[ag.id]);
+      const up = ag.pools.ultra_plan, ap = ag.pools.api_key;
+      const item = document.createElement("div");
+      item.className = "u-item";
+      item.setAttribute("data-testid", `ledger-agent-${ag.id}`);
+      item.innerHTML = `
+        <div class="u-bar">
+          <strong>${ag.name}</strong>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <strong style="font-family:ui-monospace,Consolas,monospace;">${fmt(ag.totalTokens)}</strong>
+            <button type="button" class="quiet-btn" data-testid="toggle-usage-detail-${ag.id}">明细 ${open ? "▴" : "▾"}</button>
           </div>
-          <div class="pool-split-grid">
-            <div class="pool-stat-box">
-              <div class="pool-stat-title"><span style="color:var(--accent-cobalt);">池子 ① Ultra 免 Key 直连池</span><span>${formatCompactCn(up.totalTokens)}</span></div>
-              <div class="stat-kv-row">
-                <span>会话: <strong>${formatExact(up.sessions)}</strong></span>
-                <span>轮次: <strong>${formatExact(up.turns)}</strong></span>
-                <span>输入: <strong>${formatCompactCn(up.inputTokens)}</strong></span>
-                <span>输出: <strong>${formatCompactCn(up.outputTokens)}</strong></span>
-                <span>思考: <strong>${formatCompactCn(up.reasoningTokens)}</strong></span>
-                <span>缓存读: <strong>${formatCompactCn(up.cacheReadTokens)}</strong></span>
-              </div>
-            </div>
-            <div class="pool-stat-box">
-              <div class="pool-stat-title"><span style="color:var(--accent-emerald);">池子 ② API Key 赠金池</span><span>${formatCompactCn(ap.totalTokens)}</span></div>
-              <div class="stat-kv-row">
-                <span>会话: <strong>${formatExact(ap.sessions)}</strong></span>
-                <span>轮次: <strong>${formatExact(ap.turns)}</strong></span>
-                <span>输入: <strong>${formatCompactCn(ap.inputTokens)}</strong></span>
-                <span>输出: <strong>${formatCompactCn(ap.outputTokens)}</strong></span>
-                <span>思考: <strong>${formatCompactCn(ap.reasoningTokens)}</strong></span>
-                <span>缓存读: <strong>${formatCompactCn(ap.cacheReadTokens)}</strong></span>
-                <span>折算抵扣: <strong>$${ap.estimatedUsd.toFixed(2)}</strong></span>
-              </div>
-            </div>
-          </div>
-          <div class="model-chips">${chipsHtml}</div>
-        `;
-        listEl.appendChild(box);
+        </div>
+        <div class="u-more ${open ? "open" : ""}" data-testid="usage-detail-${ag.id}">
+          <div>Ultra 直连：${fmt(up.totalTokens)}（输入 ${fmt(up.inputTokens)} · 输出 ${fmt(up.outputTokens + up.reasoningTokens)} · 缓存 ${fmt(up.cacheReadTokens)}）</div>
+          <div>API 赠金：${fmt(ap.totalTokens)}（输入 ${fmt(ap.inputTokens)} · 输出 ${fmt(ap.outputTokens + ap.reasoningTokens)} · 缓存 ${fmt(ap.cacheReadTokens)}）</div>
+        </div>
+      `;
+      item.querySelector(`[data-testid="toggle-usage-detail-${ag.id}"]`).addEventListener("click", () => {
+        openUsage[ag.id] = !openUsage[ag.id];
+        renderTokens();
       });
-    }
-
-    const unusedNames = (tokenLedger.unusedAgents || []).map(u => `${u.name}${u.installed ? "（已安装·暂无双池记录）" : "（未安装）"}`).join("、");
-    document.getElementById("unusedAgentsFootnote").textContent =
-      unusedNames ? `其余暂未在本机检出双池消耗记录的官方支持工具：${unusedNames}。使用任意多款工具后均会在此按顺序完整列出。` : "";
+      list.appendChild(item);
+    });
   }
 
-  async function loadTokenLedger() {
-    const resp = await fetch("/api/tokens", { cache: "no-store" });
-    tokenLedger = await resp.json();
-    renderTokenLedger();
+  async function loadTokens() {
+    const r = await fetch("/api/tokens", { cache: "no-store" });
+    ledger = await r.json();
+    renderTokens();
   }
 
-  async function bootstrap() {
-    const [polResp, agResp] = await Promise.all([
-      fetch("/api/policy", { cache: "no-store" }),
-      fetch("/api/agents", { cache: "no-store" })
-    ]);
-    const polData = await polResp.json();
-    const agData = await agResp.json();
-    state = polData.policy;
-    agentsCatalog = agData.agents || [];
-    const ua = navigator.userAgent.toLowerCase();
-    const defaultOs = agData.hostOs || (ua.includes("mac") ? "mac" : "win");
-    renderPriorityPanel();
-    setOsMode(defaultOs);
-    loadTokenLedger();
-  }
-
-  document.getElementById("sortByOrderBtn").addEventListener("click", () => {
-    tokenSortMode = "order";
-    document.getElementById("sortByOrderBtn").classList.add("active");
-    document.getElementById("sortByTokensBtn").classList.remove("active");
-    renderTokenLedger();
-  });
-
-  document.getElementById("sortByTokensBtn").addEventListener("click", () => {
-    tokenSortMode = "tokens";
-    document.getElementById("sortByTokensBtn").classList.add("active");
-    document.getElementById("sortByOrderBtn").classList.remove("active");
-    renderTokenLedger();
-  });
-
-  document.getElementById("refreshTokensBtn").addEventListener("click", () => loadTokenLedger());
-
-  document.getElementById("modelVariantSelect").addEventListener("change", (e) => {
-    state.modelVariant = e.target.value;
-    markDirty();
-    renderCircuit();
-  });
-
-  document.getElementById("resetDefaultBtn").addEventListener("click", () => {
-    state.modelVariant = "gemini-4-neon#high";
+  document.getElementById("resetBtn").addEventListener("click", () => {
     state.pools = [
       { id: "ultra_plan", enabled: true },
       { id: "api_key", enabled: false, protectPrepayCash: true },
       { id: "agy_native", enabled: true, lockedOn: true }
     ];
-    markDirty("已恢复推荐顺序，点击右侧「保存配置」即可生效");
-    renderPriorityPanel();
+    markDirty(true, "点右侧保存生效");
+    renderPools();
   });
 
-  document.getElementById("savePolicyBtn").addEventListener("click", async () => {
-    const btn = document.getElementById("savePolicyBtn");
-    const toast = document.getElementById("statusToast");
-    btn.disabled = true;
-    btn.textContent = "保存中...";
+  document.getElementById("saveBtn").addEventListener("click", async () => {
+    if (!dirty) return;
+    const btn = document.getElementById("saveBtn");
+    btn.disabled = true; btn.textContent = "保存中";
     try {
-      const resp = await fetch("/api/policy", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(state)
-      });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const saved = await resp.json();
-      state = saved.policy;
-      renderPriorityPanel();
-      toast.className = "status-toast saved";
-      toast.textContent = `✅ 已保存并同步生效！下一轮顺序：${saved.sync.activeChainText}`;
-    } catch (err) {
-      toast.className = "status-toast dirty";
-      toast.textContent = `❌ 保存失败：${err.message}`;
+      const r = await fetch("/api/policy", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(state) });
+      const d = await r.json();
+      state = d.policy;
+      dirty = false;
+      renderPools();
+      btn.className = "btn-save saved";
+      btn.textContent = "✓ 已生效";
+      document.getElementById("statusMsg").textContent = "";
+      setTimeout(() => { if (!dirty) { btn.className = "btn-save clean"; btn.textContent = "已生效"; } }, 1200);
+    } catch (_) {
+      markDirty(true, "保存失败");
     } finally {
       btn.disabled = false;
-      btn.textContent = "保存配置（下一轮立即生效）";
     }
   });
 
-  bootstrap();
+  (async () => {
+    const [p, a] = await Promise.all([fetch("/api/policy"), fetch("/api/agents")]);
+    state = (await p.json()).policy;
+    const ad = await a.json();
+    agents = ad.agents || [];
+    const inst = agents.find(x => x.installed);
+    if (inst) curAgentId = inst.id;
+    renderPools();
+    setOs(ad.hostOs || (navigator.userAgent.toLowerCase().includes("mac") ? "mac" : "win"));
+  })();
 </script>
 </body>
-</html>
-"""
+</html>"""
 
 
 class ConfigHandler(BaseHTTPRequestHandler):
