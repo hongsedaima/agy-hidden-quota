@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 import webbrowser
 
@@ -204,7 +205,7 @@ def normalize_policy(raw: dict | None) -> dict:
             normalized_pools.append(dict(fallback_item))
 
     variant = str(raw.get("modelVariant") or "gemini-4-neon#high").strip()
-    if variant not in ("gemini-4-neon#high", "gemini-4-neon", "gemini-4-carbon#high", "gemini-4-hydrogen"):
+    if not re.match(r"^[a-zA-Z0-9._-]+(#[a-zA-Z0-9._-]+)?$", variant):
         variant = "gemini-4-neon#high"
 
     return {
@@ -724,12 +725,139 @@ def get_agy_quota_remaining(force_refresh: bool = False) -> dict:
         return res
 
 
+_TP_MODELS_CACHE: dict = {"ts": 0.0, "data": None}
+_TP_MODELS_LOCK = threading.Lock()
+_FALLBACK_EFFORTS = {
+    "gemini-4-neon": ["low", "medium", "high", "xhigh"],
+    "gemini-4-carbon": ["low", "medium", "high"],
+    "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],
+    "gemini-3.5-flash-lite": ["minimal", "low", "medium", "high"],
+    "gemini-flash-lite-latest": ["minimal", "low", "medium", "high"],
+}
+
+
+def _extract_opencode_binary_efforts(model_ids: list[str]) -> dict[str, list[str]]:
+    """Inspect local OpenCode cached service binary (Windows/macOS/Linux) for exact per-model effort lists."""
+    home = Path.home()
+    candidates: list[Path] = []
+    for cache_root in (home / ".cache" / "opencode", home / "Library" / "Caches" / "opencode"):
+        if cache_root.is_dir():
+            candidates.extend(sorted(cache_root.glob("opencode-service*"), key=lambda p: p.stat().st_mtime, reverse=True))
+    if not candidates:
+        return {}
+    try:
+        raw = candidates[0].read_bytes()
+    except Exception:
+        return {}
+
+    found: dict[str, list[str]] = {}
+    for mid in model_ids:
+        pat = (re.escape(mid) + r'":\{capabilities:\{.{0,300}?effort:\[([^\]]+)\]').encode("utf-8")
+        m = re.search(pat, raw)
+        if m:
+            items = [x.strip().strip('"').strip("'") for x in m.group(1).decode("utf-8", errors="ignore").split(",")]
+            clean = [x for x in items if re.match(r"^[a-z0-9_-]+$", x)]
+            if clean:
+                found[mid] = clean
+    return found
+
+
+def get_third_party_models_state(force_refresh: bool = False, simulate_unauth: bool = False) -> dict:
+    """Live-check third-party agent login status and available Google AI Ultra models + thinking depths."""
+    if simulate_unauth:
+        return {"authenticated": False, "agentName": "OpenCode", "models": []}
+
+    now = time.time()
+    if not force_refresh and _TP_MODELS_CACHE["data"] is not None and (now - _TP_MODELS_CACHE["ts"]) < 45:
+        return _TP_MODELS_CACHE["data"]
+
+    with _TP_MODELS_LOCK:
+        now = time.time()
+        if not force_refresh and _TP_MODELS_CACHE["data"] is not None and (now - _TP_MODELS_CACHE["ts"]) < 45:
+            return _TP_MODELS_CACHE["data"]
+
+        oc_bin = shutil.which("opencode") or shutil.which("opencode.cmd") or shutil.which("opencode.exe")
+        authed = False
+        agent_name = ""
+
+        if oc_bin:
+            agent_name = "OpenCode"
+            try:
+                auth_proc = subprocess.run(
+                    [oc_bin, "auth", "list"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="ignore",
+                    timeout=8,
+                )
+                out_lower = (auth_proc.stdout or "").lower()
+                if "google ai ultra" in out_lower and "stored" in out_lower:
+                    authed = True
+            except Exception:
+                pass
+
+        if not authed:
+            # Check fallback auth state for other official agents (e.g. Pi / OpenClaw)
+            pi_auth = Path.home() / ".pi" / "agent" / "auth.json"
+            if pi_auth.is_file():
+                try:
+                    txt = pi_auth.read_text(encoding="utf-8", errors="ignore").lower()
+                    if "google-ai-ultra" in txt or "google_ai_ultra" in txt:
+                        authed = True
+                        agent_name = "Pi"
+                except Exception:
+                    pass
+
+        if not authed:
+            res = {"authenticated": False, "agentName": agent_name, "models": []}
+            _TP_MODELS_CACHE.update({"ts": time.time(), "data": res})
+            return res
+
+        model_ids: list[str] = []
+        if oc_bin:
+            try:
+                m_proc = subprocess.run(
+                    [oc_bin, "models"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="ignore",
+                    timeout=10,
+                )
+                for line in (m_proc.stdout or "").splitlines():
+                    s = line.strip()
+                    if s.startswith("google-ai-plan/"):
+                        mid = s.split("/", 1)[1].strip()
+                        if mid and mid not in model_ids:
+                            model_ids.append(mid)
+            except Exception:
+                pass
+
+        if not model_ids:
+            model_ids = ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]
+
+        priority_order = {"gemini-4-neon": 0, "gemini-4-carbon": 1, "gemini-4-hydrogen": 2, "gemini-3.5-flash-lite": 3, "gemini-flash-lite-latest": 4}
+        model_ids.sort(key=lambda x: (priority_order.get(x, 99), x))
+
+        live_efforts = _extract_opencode_binary_efforts(model_ids)
+        models_out = []
+        for mid in model_ids:
+            effs = live_efforts.get(mid) or _FALLBACK_EFFORTS.get(mid) or ["low", "medium", "high"]
+            def_eff = "high" if "high" in effs else effs[-1]
+            models_out.append({"id": mid, "efforts": effs, "defaultEffort": def_eff})
+
+        res = {"authenticated": True, "agentName": agent_name, "source": "live_cli", "models": models_out}
+        _TP_MODELS_CACHE.update({"ts": time.time(), "data": res})
+        return res
+
+
 HTML_PAGE = r"""<!DOCTYPE html>
-<html lang="zh-CN">
+<html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>AGY 额度开关</title>
+<title>AGY Quota Switch</title>
 <style>
   :root {
     --bg: #F8FAFC;
@@ -743,6 +871,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
     --blue-soft: #EFF6FF;
     --green: #10B981;
     --green-soft: #ECFDF5;
+    --amber: #D97706;
+    --amber-soft: #FFFBEB;
     --radius: 12px;
   }
 
@@ -759,60 +889,24 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   .wrap {
     max-width: 680px;
-    margin: 40px auto;
+    margin: 36px auto;
     padding: 0 16px;
   }
 
-  /* Header: Brand + Menu + Top-Right Language Switcher */
-  .top-bar {
+  /* Row 1: Brand Title on Left + Language Toggle on Far Right */
+  .title-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
-    margin-bottom: 22px;
-    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 14px;
   }
 
   .brand {
-    font-size: 15px;
-    font-weight: 750;
+    font-size: 16px;
+    font-weight: 760;
     letter-spacing: -0.01em;
     white-space: nowrap;
-  }
-
-  .top-right {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-
-  .nav {
-    display: inline-flex;
-    background: var(--subtle);
-    padding: 3px;
-    border-radius: 10px;
-    gap: 2px;
-  }
-
-  .nav-btn {
-    border: none;
-    background: transparent;
-    color: var(--ink-2);
-    font-size: 13px;
-    font-weight: 650;
-    padding: 6px 12px;
-    border-radius: 8px;
-    cursor: pointer;
-    transition: all 0.12s;
-    white-space: nowrap;
-  }
-
-  .nav-btn:hover { color: var(--ink); }
-  .nav-btn.active {
-    background: var(--card);
-    color: var(--ink);
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
   }
 
   .lang-switch {
@@ -821,6 +915,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     padding: 2px;
     border-radius: 8px;
     border: 1px solid var(--line);
+    flex-shrink: 0;
   }
 
   .lang-btn {
@@ -829,7 +924,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     color: var(--ink-2);
     font-size: 12px;
     font-weight: 680;
-    padding: 4px 8px;
+    padding: 4px 10px;
     border-radius: 6px;
     cursor: pointer;
   }
@@ -840,10 +935,90 @@ HTML_PAGE = r"""<!DOCTYPE html>
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
   }
 
+  /* Row 2: Dedicated Main Menu Bar (Separate from Language Toggle) */
+  .nav-row {
+    margin-bottom: 20px;
+  }
+
+  .nav {
+    display: flex;
+    background: var(--subtle);
+    padding: 4px;
+    border-radius: 10px;
+    gap: 4px;
+  }
+
+  .nav-btn {
+    flex: 1;
+    border: none;
+    background: transparent;
+    color: var(--ink-2);
+    font-size: 13px;
+    font-weight: 660;
+    padding: 7px 12px;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: all 0.12s;
+    white-space: nowrap;
+    text-align: center;
+  }
+
+  .nav-btn:hover { color: var(--ink); }
+  .nav-btn.active {
+    background: var(--card);
+    color: var(--ink);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  }
+
   .panel { display: none; }
   .panel.active { display: block; }
 
-  /* Menu 1: Drag Hint + 3 Draggable Rows (No Up/Down Arrows) */
+  /* Tab 1: Guide */
+  .guide-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 18px 20px;
+  }
+
+  .guide-sec { margin-bottom: 18px; }
+  .guide-sec:last-child { margin-bottom: 0; }
+
+  .guide-h {
+    font-size: 14px;
+    font-weight: 750;
+    margin: 0 0 6px;
+    color: var(--ink);
+  }
+
+  .guide-p {
+    margin: 0;
+    font-size: 13.5px;
+    color: var(--ink-2);
+    line-height: 1.6;
+  }
+
+  .guide-table-wrap { overflow-x: auto; margin-top: 8px; }
+
+  .guide-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+
+  .guide-table th, .guide-table td {
+    border: 1px solid var(--line);
+    padding: 8px 11px;
+    text-align: left;
+  }
+
+  .guide-table th {
+    background: var(--bg);
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  /* Tab 2: Quota Order */
   .drag-tip {
     font-size: 13px;
     color: var(--ink-2);
@@ -865,7 +1040,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   .pool-item:active { cursor: grabbing; }
-  .pool-item.off { opacity: 0.6; }
+  .pool-item.off { opacity: 0.62; }
   .pool-item.drag-over { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); }
 
   .pool-bar {
@@ -921,6 +1096,25 @@ HTML_PAGE = r"""<!DOCTYPE html>
     border-radius: 999px;
   }
 
+  .model-badge {
+    font-size: 11.5px;
+    font-weight: 600;
+    font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+    color: var(--ink-2);
+    background: var(--subtle);
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+
+  .warn-badge {
+    font-size: 11.5px;
+    font-weight: 650;
+    color: var(--amber);
+    background: var(--amber-soft);
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+
   .pool-note {
     font-size: 11.5px;
     color: var(--muted);
@@ -938,9 +1132,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
     background: transparent;
     color: var(--ink-2);
     font-size: 12px;
-    font-weight: 550;
+    font-weight: 580;
     text-decoration: none;
-    padding: 4px 7px;
+    padding: 4px 8px;
     border-radius: 6px;
     cursor: pointer;
   }
@@ -988,7 +1182,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   .drawer {
     display: none;
-    padding: 10px 16px 12px 46px;
+    padding: 12px 16px 14px 46px;
     border-top: 1px solid var(--subtle);
     font-size: 12.5px;
     color: var(--ink-2);
@@ -996,6 +1190,87 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   .drawer.open { display: block; }
+
+  /* Checkable Model & Thinking Depth Selector inside 3P Agent Drawer */
+  .opt-group { margin-bottom: 10px; }
+  .opt-group:last-child { margin-bottom: 0; }
+
+  .opt-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 680;
+    color: var(--ink-2);
+    margin-bottom: 6px;
+  }
+
+  .check-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .chk-option {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--ink);
+    font-size: 12px;
+    font-weight: 600;
+    font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+    padding: 5px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    user-select: none;
+    transition: all 0.12s;
+  }
+
+  .chk-option:hover { border-color: #93C5FD; }
+  .chk-option.checked {
+    background: var(--blue-soft);
+    border-color: var(--blue);
+    color: var(--blue);
+    font-weight: 700;
+  }
+
+  .chk-box {
+    width: 14px;
+    height: 14px;
+    border-radius: 4px;
+    border: 1.5px solid var(--muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    line-height: 1;
+    color: transparent;
+    background: #FFF;
+  }
+
+  .chk-option.checked .chk-box {
+    border-color: var(--blue);
+    background: var(--blue);
+    color: #FFF;
+  }
+
+  .unauth-box {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    background: var(--amber-soft);
+    border: 1px solid #FDE68A;
+    color: var(--amber);
+    padding: 9px 12px;
+    border-radius: 8px;
+    font-weight: 600;
+  }
+
+  .unauth-actions { display: flex; gap: 6px; }
 
   .check-line {
     display: flex;
@@ -1049,7 +1324,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .btn-save.clean { background: var(--subtle); color: var(--muted); }
   .btn-save.saved { background: var(--green); color: #FFF; }
 
-  /* Menu 2: 7 Agent Pills + Spacious Gap + OS Row + Single Card */
+  /* Tab 3: Third-Party Agents */
   .pills {
     display: flex;
     flex-wrap: wrap;
@@ -1169,7 +1444,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .act-btn.blue { background: var(--blue); border-color: var(--blue); color: #FFF; }
   .act-btn.done { background: var(--green-soft); border-color: #6EE7B7; color: var(--green); }
 
-  /* Menu 3: Usage Stats */
+  /* Tab 4: Usage Stats */
   .stats {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
@@ -1213,57 +1488,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   .u-more.open { display: block; }
 
-  /* Menu 4: Clean Guide */
-  .guide-card {
-    background: var(--card);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    padding: 18px 20px;
-  }
-
-  .guide-sec { margin-bottom: 18px; }
-  .guide-sec:last-child { margin-bottom: 0; }
-
-  .guide-h {
-    font-size: 14px;
-    font-weight: 750;
-    margin: 0 0 6px;
-    color: var(--ink);
-  }
-
-  .guide-p {
-    margin: 0;
-    font-size: 13.5px;
-    color: var(--ink-2);
-    line-height: 1.6;
-  }
-
-  .guide-table-wrap { overflow-x: auto; margin-top: 8px; }
-
-  .guide-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 13px;
-  }
-
-  .guide-table th, .guide-table td {
-    border: 1px solid var(--line);
-    padding: 8px 11px;
-    text-align: left;
-  }
-
-  .guide-table th {
-    background: var(--bg);
-    font-weight: 700;
-    color: var(--ink);
-  }
-
   @media (max-width: 600px) {
     .wrap { margin: 18px auto; }
-    .top-bar { align-items: center; }
-    .top-right { width: 100%; justify-content: space-between; }
-    .nav { flex: 1; overflow-x: auto; }
-    .nav-btn { flex: 1; text-align: center; padding: 6px 8px; font-size: 12px; }
+    .nav { overflow-x: auto; }
+    .nav-btn { padding: 6px 8px; font-size: 12px; }
     .stats { grid-template-columns: 1fr; }
     .drawer { padding-left: 16px; }
   }
@@ -1271,24 +1499,32 @@ HTML_PAGE = r"""<!DOCTYPE html>
 </head>
 <body>
   <div class="wrap">
-    <header class="top-bar">
-      <div class="brand" id="brandTitle">⚡ AGY 额度开关</div>
-      <div class="top-right">
-        <nav class="nav" role="tablist">
-          <button type="button" class="nav-btn active" data-tab="priority" data-testid="nav-tab-priority" role="tab"></button>
-          <button type="button" class="nav-btn" data-tab="agents" data-testid="nav-tab-agents" role="tab"></button>
-          <button type="button" class="nav-btn" data-tab="tokens" data-testid="nav-tab-tokens" role="tab"></button>
-          <button type="button" class="nav-btn" data-tab="guide" data-testid="nav-tab-guide" role="tab"></button>
-        </nav>
-        <div class="lang-switch" role="group" aria-label="Language">
-          <button type="button" class="lang-btn active" id="langZh" data-testid="lang-zh">中文</button>
-          <button type="button" class="lang-btn" id="langEn" data-testid="lang-en">EN</button>
-        </div>
+    <!-- Row 1: Brand Title + Far-Right Language Toggle -->
+    <header class="title-row" data-testid="title-row">
+      <div class="brand" id="brandTitle"></div>
+      <div class="lang-switch" role="group" aria-label="Language" data-testid="lang-switch">
+        <button type="button" class="lang-btn" id="langZh" data-testid="lang-zh">中文</button>
+        <button type="button" class="lang-btn" id="langEn" data-testid="lang-en">EN</button>
       </div>
     </header>
 
-    <!-- MENU 1: Quota Order -->
-    <section id="panel-priority" class="panel active">
+    <!-- Row 2: Dedicated Main Menu Bar (Tab 1 = 使用说明) -->
+    <div class="nav-row" data-testid="nav-row">
+      <nav class="nav" role="tablist">
+        <button type="button" class="nav-btn active" data-tab="guide" data-testid="nav-tab-guide" role="tab"></button>
+        <button type="button" class="nav-btn" data-tab="priority" data-testid="nav-tab-priority" role="tab"></button>
+        <button type="button" class="nav-btn" data-tab="agents" data-testid="nav-tab-agents" role="tab"></button>
+        <button type="button" class="nav-btn" data-tab="tokens" data-testid="nav-tab-tokens" role="tab"></button>
+      </nav>
+    </div>
+
+    <!-- TAB 1: Guide (First Tab) -->
+    <section id="panel-guide" class="panel active" data-testid="panel-guide">
+      <div class="guide-card" id="guideContent"></div>
+    </section>
+
+    <!-- TAB 2: Quota Order -->
+    <section id="panel-priority" class="panel">
       <p class="drag-tip" id="dragTip" data-testid="drag-tip"></p>
       <div class="pool-list" id="poolList" data-testid="pool-card-list"></div>
       <div class="foot-actions">
@@ -1300,7 +1536,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </div>
     </section>
 
-    <!-- MENU 2: Third-Party Agents -->
+    <!-- TAB 3: Third-Party Agents -->
     <section id="panel-agents" class="panel">
       <div class="pills" id="agentPills" data-testid="agent-pills"></div>
       <div class="os-row" id="osRow" data-testid="os-row">
@@ -1313,15 +1549,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <div id="agentStage" data-testid="agents-grid"></div>
     </section>
 
-    <!-- MENU 3: Usage Stats -->
+    <!-- TAB 4: Usage Stats -->
     <section id="panel-tokens" class="panel">
+      <p class="drag-tip" id="usageTip" data-testid="usage-tip"></p>
       <div class="stats" id="kpiGrid" data-testid="token-kpi-grid"></div>
       <div id="usageList" data-testid="used-agents-ledger-list"></div>
-    </section>
-
-    <!-- MENU 4: Guide -->
-    <section id="panel-guide" class="panel" data-testid="panel-guide">
-      <div class="guide-card" id="guideContent"></div>
     </section>
   </div>
 
@@ -1329,7 +1561,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   const I18N = {
     zh: {
       brand: "⚡ AGY 额度开关",
-      tabs: { priority: "额度顺序", agents: "第三方Agent", tokens: "用量统计", guide: "使用说明" },
+      tabs: { guide: "使用说明", priority: "额度顺序", agents: "第三方Agent", tokens: "用量统计" },
       dragTip: "上下拖动对资源池进行排序，排在上面的资源优先使用。",
       pools: {
         ultra_plan: "第三方Agent直连",
@@ -1338,9 +1570,16 @@ HTML_PAGE = r"""<!DOCTYPE html>
       },
       agyAvail: (h, w) => `可用：5小时${h}%、本周${w}%`,
       holdNote: "排在 AGY 后·留存不用",
-      checkTier: "查档位 ↗",
       settings: "设置",
       alwaysOn: "常驻",
+      defaultModel: "默认模型（现场读取）",
+      thinkingDepth: "思考深度",
+      refreshModels: "↻ 刷新读取",
+      loadingModels: "正在读取本地工具模型...",
+      unauthMsg: "检测到第三方工具尚未登录，请先完成授权登录。",
+      notloggedBadge: "未登录",
+      goLogin: "去登录 →",
+      recheckLogin: "重新检测",
       prepayGuard: "赠金为 $0 时禁扣自费余额",
       claimCredits: "领赠金 ↗",
       getApiKey: "拿 API Key ↗",
@@ -1369,6 +1608,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       kpiTotal: "合计",
       kpiAgent: "第三方Agent",
       kpiApi: "API 赠金",
+      usageTip: "仅统计使用本项目免费薅到的额度，不含AGY默认套餐额度。",
       sessions: "会话",
       deducted: "抵扣",
       details: "明细",
@@ -1425,7 +1665,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     },
     en: {
       brand: "⚡ AGY Quota Switch",
-      tabs: { priority: "Quota Order", agents: "3P Agents", tokens: "Usage", guide: "Guide" },
+      tabs: { guide: "Guide", priority: "Quota Order", agents: "3P Agents", tokens: "Usage" },
       dragTip: "Drag up or down to reorder resource pools. Higher pools are used first.",
       pools: {
         ultra_plan: "Third-Party Agent Direct",
@@ -1434,9 +1674,16 @@ HTML_PAGE = r"""<!DOCTYPE html>
       },
       agyAvail: (h, w) => `Available: 5h ${h}%, Weekly ${w}%`,
       holdNote: "Below AGY · Preserved",
-      checkTier: "Check Tier ↗",
-      settings: "Options",
+      settings: "Settings",
       alwaysOn: "Always On",
+      defaultModel: "Default Model (Live Read)",
+      thinkingDepth: "Thinking Depth",
+      refreshModels: "↻ Refresh",
+      loadingModels: "Reading models from local agent...",
+      unauthMsg: "Third-party agent is not signed in yet. Please sign in first.",
+      notloggedBadge: "Not signed in",
+      goLogin: "Sign In →",
+      recheckLogin: "Re-check",
       prepayGuard: "Block Prepay cash when promotional credit hits $0",
       claimCredits: "Claim Credits ↗",
       getApiKey: "Get API Key ↗",
@@ -1465,6 +1712,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       kpiTotal: "Total",
       kpiAgent: "Third-Party Agent",
       kpiApi: "API Credits",
+      usageTip: "Only counts free bonus quota unlocked via this project, excluding built-in AGY plan quota.",
       sessions: "sessions",
       deducted: "Credits used",
       details: "Details",
@@ -1521,12 +1769,24 @@ HTML_PAGE = r"""<!DOCTYPE html>
     }
   };
 
-  let lang = localStorage.getItem("agy_quota_lang") === "en" ? "en" : "zh";
+  function detectBrowserLang() {
+    const manual = sessionStorage.getItem("agy_lang_manual");
+    if (manual === "zh" || manual === "en") return manual;
+    const list = (navigator.languages && navigator.languages.length) ? navigator.languages : [navigator.language || ""];
+    for (const item of list) {
+      if (!item) continue;
+      return String(item).toLowerCase().startsWith("zh") ? "zh" : "en";
+    }
+    return "en";
+  }
+
+  let lang = detectBrowserLang();
   let state = { modelVariant: "gemini-4-neon#high", pools: [] };
   let agyUsage = null;
+  let tpModelsState = null;
   let dirty = false;
   let statusKey = "";
-  let apiDrawerOpen = false;
+  let openDrawerId = null;
   let agents = [];
   let curAgentId = "opencode";
   let curOs = "win";
@@ -1537,15 +1797,24 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   function t() { return I18N[lang]; }
 
+  function parseModelVariant(mv) {
+    const raw = String(mv || "gemini-4-neon#high");
+    if (raw.includes("#")) {
+      const [m, eff] = raw.split("#", 2);
+      return { model: m, effort: eff };
+    }
+    return { model: raw, effort: "high" };
+  }
+
   function fmt(n) {
     const v = Number(n || 0);
     if (lang === "en") {
-      if (v >= 1e9) return (v / 1e9).toFixed(2) + "B";
-      if (v >= 1e6) return (v / 1e6).toFixed(2) + "M";
+      if (v >= 1e9) return (v / 1e9).toFixed(1) + "B";
+      if (v >= 1e6) return (v / 1e6).toFixed(1) + "M";
       if (v >= 1e3) return (v / 1e3).toFixed(1) + "K";
       return v.toLocaleString("en-US");
     }
-    if (v >= 1e8) return (v / 1e8).toFixed(2) + " 亿";
+    if (v >= 1e8) return (v / 1e8).toFixed(1) + " 亿";
     if (v >= 1e4) return (v / 1e4).toFixed(1) + " 万";
     return v.toLocaleString("zh-CN");
   }
@@ -1562,26 +1831,27 @@ HTML_PAGE = r"""<!DOCTYPE html>
     setTimeout(() => { btn.classList.remove("done"); btn.textContent = t().copy; }, 1200);
   }
 
+  function switchTab(tab) {
+    document.querySelectorAll(".nav-btn").forEach(x => x.classList.toggle("active", x.dataset.tab === tab));
+    document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === `panel-${tab}`));
+    if (tab === "tokens" && !ledger) loadTokens();
+  }
+
   document.querySelectorAll(".nav-btn").forEach(b => {
-    b.addEventListener("click", () => {
-      const tab = b.dataset.tab;
-      document.querySelectorAll(".nav-btn").forEach(x => x.classList.toggle("active", x.dataset.tab === tab));
-      document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === `panel-${tab}`));
-      if (tab === "tokens" && !ledger) loadTokens();
-    });
+    b.addEventListener("click", () => switchTab(b.dataset.tab));
   });
 
-  function setLang(nextLang) {
+  function setLang(nextLang, isManual = true) {
     lang = nextLang === "en" ? "en" : "zh";
-    localStorage.setItem("agy_quota_lang", lang);
+    if (isManual) sessionStorage.setItem("agy_lang_manual", lang);
     document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
     document.getElementById("langZh").classList.toggle("active", lang === "zh");
     document.getElementById("langEn").classList.toggle("active", lang === "en");
     renderAll();
   }
 
-  document.getElementById("langZh").addEventListener("click", () => setLang("zh"));
-  document.getElementById("langEn").addEventListener("click", () => setLang("en"));
+  document.getElementById("langZh").addEventListener("click", () => setLang("zh", true));
+  document.getElementById("langEn").addEventListener("click", () => setLang("en", true));
 
   function computeChain(pools) {
     let agySeen = false, n = 0;
@@ -1622,12 +1892,82 @@ HTML_PAGE = r"""<!DOCTYPE html>
     renderPools();
   }
 
+  async function loadThirdPartyModels(forceRefresh = false) {
+    const qs = new URLSearchParams(window.location.search);
+    const simUnauth = qs.get("simulate_unauth") === "1" ? "&simulate_unauth=1" : "";
+    const url = `/api/third-party-models?refresh=${forceRefresh ? "1" : "0"}${simUnauth}`;
+    try {
+      const r = await fetch(url, { cache: "no-store" });
+      tpModelsState = await r.json();
+    } catch (_) {
+      tpModelsState = { authenticated: false };
+    }
+    renderPools();
+  }
+
+  function buildUltraDrawerHtml(L) {
+    if (!tpModelsState) {
+      return `<div>${L.loadingModels}</div>`;
+    }
+    if (!tpModelsState.authenticated || !tpModelsState.models || !tpModelsState.models.length) {
+      return `
+        <div class="unauth-box" data-testid="ultra-unauth-box">
+          <span>${L.unauthMsg}</span>
+          <div class="unauth-actions">
+            <button type="button" class="act-btn" data-act="recheck-auth" data-testid="ultra-recheck-btn">${L.recheckLogin}</button>
+            <button type="button" class="act-btn blue" data-act="goto-login" data-testid="ultra-goto-login-btn">${L.goLogin}</button>
+          </div>
+        </div>
+      `;
+    }
+
+    const cur = parseModelVariant(state.modelVariant);
+    const matchedModel = tpModelsState.models.find(m => m.id === cur.model) || tpModelsState.models[0];
+    const validEfforts = (matchedModel.efforts && matchedModel.efforts.length) ? matchedModel.efforts : ["low", "medium", "high"];
+    const curEffort = validEfforts.includes(cur.effort) ? cur.effort : (matchedModel.defaultEffort || validEfforts[validEfforts.length - 1]);
+
+    const modelOptionsHtml = tpModelsState.models.map(m => {
+      const checked = m.id === matchedModel.id;
+      return `
+        <button type="button" class="chk-option ${checked ? "checked" : ""}" data-select-model="${m.id}" data-testid="chk-model-${m.id}" role="checkbox" aria-checked="${checked}">
+          <span class="chk-box">✓</span>
+          <span>${m.id}</span>
+        </button>
+      `;
+    }).join("");
+
+    const effortOptionsHtml = validEfforts.map(eff => {
+      const checked = eff === curEffort;
+      return `
+        <button type="button" class="chk-option ${checked ? "checked" : ""}" data-select-effort="${eff}" data-testid="chk-effort-${eff}" role="checkbox" aria-checked="${checked}">
+          <span class="chk-box">✓</span>
+          <span>${eff}</span>
+        </button>
+      `;
+    }).join("");
+
+    return `
+      <div class="opt-group" data-testid="ultra-model-picker">
+        <div class="opt-head">
+          <span>${L.defaultModel}</span>
+          <button type="button" class="quiet-btn" data-act="refresh-models" data-testid="refresh-tp-models-btn">${L.refreshModels}</button>
+        </div>
+        <div class="check-grid">${modelOptionsHtml}</div>
+      </div>
+      <div class="opt-group" data-testid="ultra-effort-picker">
+        <div class="opt-head"><span>${L.thinkingDepth}</span></div>
+        <div class="check-grid">${effortOptionsHtml}</div>
+      </div>
+    `;
+  }
+
   function renderPools() {
     const L = t();
     document.getElementById("dragTip").textContent = L.dragTip;
     const el = document.getElementById("poolList");
     el.innerHTML = "";
     const chain = computeChain(state.pools);
+    const curMV = parseModelVariant(state.modelVariant);
 
     chain.forEach((item, idx) => {
       const div = document.createElement("div");
@@ -1637,6 +1977,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
       div.setAttribute("data-testid", `pool-card-${item.id}`);
 
       div.addEventListener("dragstart", e => {
+        if (e.target && e.target.closest && e.target.closest(".drawer")) {
+          e.preventDefault();
+          return;
+        }
         dragIdx = idx;
         if (e.dataTransfer) {
           e.dataTransfer.effectAllowed = "move";
@@ -1659,38 +2003,48 @@ HTML_PAGE = r"""<!DOCTYPE html>
       const isApi = item.id === "api_key";
       const isUltra = item.id === "ultra_plan";
       const isOn = isAgy ? true : Boolean(item.enabled);
+      const isOpen = openDrawerId === item.id;
       const note = item.mode === "hold" ? `<span class="pool-note">${L.holdNote}</span>` : "";
 
-      let agyBadge = "";
+      let statusBadge = "";
       if (isAgy && agyUsage && agyUsage.available) {
-        agyBadge = `<span class="quota-badge" data-testid="agy-quota-badge">${L.agyAvail(agyUsage.fiveHourPct, agyUsage.weeklyPct)}</span>`;
+        statusBadge = `<span class="quota-badge" data-testid="agy-quota-badge">${L.agyAvail(agyUsage.fiveHourPct, agyUsage.weeklyPct)}</span>`;
+      } else if (isUltra && tpModelsState) {
+        if (tpModelsState.authenticated) {
+          statusBadge = `<span class="model-badge" data-testid="ultra-model-badge">${curMV.model} · ${curMV.effort}</span>`;
+        } else {
+          statusBadge = `<span class="warn-badge" data-testid="ultra-unauth-badge">${L.notloggedBadge}</span>`;
+        }
       }
 
       let extraRight = "";
-      if (isUltra) {
-        extraRight = `<a class="quiet-link" href="https://one.google.com/settings" target="_blank" rel="noopener noreferrer">${L.checkTier}</a>`;
-      } else if (isApi) {
-        extraRight = `<button type="button" class="quiet-btn" data-act="drawer" data-testid="drawer-btn-api_key">${L.settings} ${apiDrawerOpen ? "▴" : "▾"}</button>`;
+      if (isUltra || isApi) {
+        extraRight = `<button type="button" class="quiet-btn" data-act="drawer" data-testid="drawer-btn-${item.id}">${L.settings} ${isOpen ? "▴" : "▾"}</button>`;
       }
 
       const toggleHtml = isAgy
         ? `<button type="button" class="always-tag" data-act="toggle" data-testid="toggle-agy_native" aria-pressed="true">${L.alwaysOn}</button>`
         : `<button type="button" class="switch ${isOn ? "on" : ""}" data-act="toggle" data-testid="toggle-${item.id}" aria-pressed="${isOn}"></button>`;
 
-      const drawerHtml = isApi ? `
-        <div class="drawer ${apiDrawerOpen ? "open" : ""}" data-testid="drawer-api_key" draggable="false">
-          <label class="check-line">
-            <input type="checkbox" data-testid="prepay-guard-checkbox" ${item.protectPrepayCash !== false ? "checked" : ""} />
-            <span>${L.prepayGuard}</span>
-          </label>
-          <div class="links-inline">
-            <a href="https://developers.google.com/program/my-benefits" target="_blank" rel="noopener noreferrer">${L.claimCredits}</a>
-            <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener noreferrer">${L.getApiKey}</a>
-            <a href="https://aistudio.google.com/spend" target="_blank" rel="noopener noreferrer">${L.setCap}</a>
-            <a href="https://aistudio.google.com/billing" target="_blank" rel="noopener noreferrer">${L.checkBal}</a>
+      let drawerHtml = "";
+      if (isUltra) {
+        drawerHtml = `<div class="drawer ${isOpen ? "open" : ""}" data-testid="drawer-ultra_plan">${buildUltraDrawerHtml(L)}</div>`;
+      } else if (isApi) {
+        drawerHtml = `
+          <div class="drawer ${isOpen ? "open" : ""}" data-testid="drawer-api_key">
+            <label class="check-line">
+              <input type="checkbox" data-testid="prepay-guard-checkbox" ${item.protectPrepayCash !== false ? "checked" : ""} />
+              <span>${L.prepayGuard}</span>
+            </label>
+            <div class="links-inline">
+              <a href="https://developers.google.com/program/my-benefits" target="_blank" rel="noopener noreferrer">${L.claimCredits}</a>
+              <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener noreferrer">${L.getApiKey}</a>
+              <a href="https://aistudio.google.com/spend" target="_blank" rel="noopener noreferrer">${L.setCap}</a>
+              <a href="https://aistudio.google.com/billing" target="_blank" rel="noopener noreferrer">${L.checkBal}</a>
+            </div>
           </div>
-        </div>
-      ` : "";
+        `;
+      }
 
       div.innerHTML = `
         <div class="pool-bar">
@@ -1698,7 +2052,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
             <span class="grip">⋮⋮</span>
             <span class="rank ${item.mode === "on" ? "on" : ""}">${item.order || "–"}</span>
             <span class="pool-name">${L.pools[item.id]}</span>
-            ${agyBadge}
+            ${statusBadge}
             ${note}
           </div>
           <div class="pool-right">
@@ -1717,12 +2071,47 @@ HTML_PAGE = r"""<!DOCTYPE html>
         renderPools();
       });
 
-      if (isApi) {
+      if (isUltra || isApi) {
         div.querySelector('[data-act="drawer"]').addEventListener("click", e => {
           e.stopPropagation();
-          apiDrawerOpen = !apiDrawerOpen;
+          openDrawerId = openDrawerId === item.id ? null : item.id;
           renderPools();
         });
+      }
+
+      if (isUltra) {
+        const gotoBtn = div.querySelector('[data-act="goto-login"]');
+        if (gotoBtn) gotoBtn.addEventListener("click", () => switchTab("agents"));
+        const recheckBtn = div.querySelector('[data-act="recheck-auth"]');
+        if (recheckBtn) recheckBtn.addEventListener("click", () => loadThirdPartyModels(true));
+        const refBtn = div.querySelector('[data-act="refresh-models"]');
+        if (refBtn) refBtn.addEventListener("click", () => loadThirdPartyModels(true));
+
+        div.querySelectorAll("[data-select-model]").forEach(b => {
+          b.addEventListener("click", () => {
+            const nextM = b.getAttribute("data-select-model");
+            const meta = (tpModelsState.models || []).find(x => x.id === nextM);
+            const cur = parseModelVariant(state.modelVariant);
+            const efforts = (meta && meta.efforts && meta.efforts.length) ? meta.efforts : ["low", "medium", "high"];
+            const nextEff = efforts.includes(cur.effort) ? cur.effort : (meta && meta.defaultEffort ? meta.defaultEffort : efforts[efforts.length - 1]);
+            state.modelVariant = `${nextM}#${nextEff}`;
+            markDirty(true);
+            renderPools();
+          });
+        });
+
+        div.querySelectorAll("[data-select-effort]").forEach(b => {
+          b.addEventListener("click", () => {
+            const nextEff = b.getAttribute("data-select-effort");
+            const cur = parseModelVariant(state.modelVariant);
+            state.modelVariant = `${cur.model}#${nextEff}`;
+            markDirty(true);
+            renderPools();
+          });
+        });
+      }
+
+      if (isApi) {
         div.querySelector('[data-testid="prepay-guard-checkbox"]').addEventListener("change", e => {
           state.pools[idx].protectPrepayCash = e.target.checked;
           markDirty(true);
@@ -1822,8 +2211,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
   document.getElementById("osMac").addEventListener("click", () => setOs("mac"));
 
   function renderTokens() {
-    if (!ledger) return;
     const L = t();
+    document.getElementById("usageTip").textContent = L.usageTip;
+    if (!ledger) return;
     const u = ledger.pools.ultra_plan, a = ledger.pools.api_key;
     document.getElementById("kpiGrid").innerHTML = `
       <div class="stat-card" data-testid="kpi-grand-total">
@@ -1834,12 +2224,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <div class="stat-card" data-testid="kpi-ultra-pool">
         <div class="stat-k" data-testid="kpi-agent-title">${L.kpiAgent}</div>
         <div class="stat-v" style="color:var(--blue);">${fmt(u.totalTokens)}</div>
-        <div class="stat-s">$0.00</div>
+        <div class="stat-s">$0.0</div>
       </div>
       <div class="stat-card" data-testid="kpi-api-pool">
         <div class="stat-k">${L.kpiApi}</div>
         <div class="stat-v" style="color:var(--green);">${fmt(a.totalTokens)}</div>
-        <div class="stat-s">${L.deducted} $${a.estimatedUsd.toFixed(2)}</div>
+        <div class="stat-s">${L.deducted} $${a.estimatedUsd.toFixed(1)}</div>
       </div>
     `;
 
@@ -1883,10 +2273,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
     document.querySelectorAll(".nav-btn").forEach(b => {
       b.textContent = L.tabs[b.dataset.tab] || "";
     });
+    renderGuide();
     renderPools();
     renderAgents();
     renderTokens();
-    renderGuide();
   }
 
   async function loadTokens() {
@@ -1896,6 +2286,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   document.getElementById("resetBtn").addEventListener("click", () => {
+    state.modelVariant = "gemini-4-neon#high";
     state.pools = [
       { id: "ultra_plan", enabled: true },
       { id: "api_key", enabled: false, protectPrepayCash: true },
@@ -1931,9 +2322,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
   });
 
   (async () => {
-    document.getElementById("langZh").classList.toggle("active", lang === "zh");
-    document.getElementById("langEn").classList.toggle("active", lang === "en");
-    renderGuide();
+    // Clean up any older persistent localStorage key so browser language auto-detection always works cleanly
+    try { localStorage.removeItem("agy_quota_lang"); } catch (_) {}
+    setLang(detectBrowserLang(), false);
+
     const [p, a] = await Promise.all([fetch("/api/policy"), fetch("/api/agents")]);
     state = (await p.json()).policy;
     const ad = await a.json();
@@ -1945,6 +2337,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     document.getElementById("osMac").classList.toggle("active", curOs === "mac");
     renderAll();
 
+    loadThirdPartyModels(false);
     fetch("/api/agy-usage", { cache: "no-store" })
       .then(r => r.json())
       .then(u => { agyUsage = u; renderPools(); })
@@ -1981,10 +2374,17 @@ class ConfigHandler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/agy-usage"):
             self._send_json(200, get_agy_quota_remaining())
             return
+        if self.path.startswith("/api/third-party-models"):
+            parsed_url = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(parsed_url.query)
+            force = (qs.get("refresh") or ["0"])[0] == "1"
+            sim_unauth = (qs.get("simulate_unauth") or ["0"])[0] == "1"
+            self._send_json(200, get_third_party_models_state(force_refresh=force, simulate_unauth=sim_unauth))
+            return
         if self.path.startswith("/api/tokens"):
             self._send_json(200, collect_dual_pool_token_ledger())
             return
-        if self.path in ("/", "/index.html"):
+        if urllib.parse.urlparse(self.path).path in ("/", "/index.html"):
             raw = HTML_PAGE.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2054,6 +2454,7 @@ def main() -> int:
 
     port = pick_port(args.port)
     threading.Thread(target=get_agy_quota_remaining, daemon=True).start()
+    threading.Thread(target=get_third_party_models_state, daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", port), ConfigHandler)
     url = f"http://127.0.0.1:{port}/"
     print(f"AGY_CONFIG_UI_READY={url}", flush=True)
