@@ -4,8 +4,8 @@
 
 | Resource Pool | Google AI Ultra | Google AI Pro | Setup Method |
 | :--- | :---: | :---: | :--- |
-| **Third-Party Agent Direct** *([ai.dev/connect](https://ai.dev/connect))* | ✅ Available | — | Bind 3P Agent *(OpenCode / OpenClaw / fx / Pi / omp / Hermes / Amp)* |
-| **API KEY Credits** *([Official Rules](https://developers.google.com/program/plans-and-pricing))* | ✅ \$40 or \$100/mo | ✅ \$10/mo | Paste & verify AI Studio API Key directly in Web Console |
+| **Third-Party Agent Direct** <br> *([ai.dev/connect](https://ai.dev/connect))* | ✅ Available *(Pilot thru Jan 9, 2027)* | — | Bind 3P Agent *(OpenCode / OpenClaw / fx / Pi / omp / Hermes / Amp)* |
+| **API KEY Credits** <br> *([Developer Program](https://developers.google.com/program/my-benefits))* | ✅ \$40 or \$100/mo | ✅ \$10/mo | Paste & verify AI Studio API Key directly in Web Console |
 | **AGY Native Quota** | ✅ Available | ✅ Available | Built-in (live 5-hour & weekly remaining % shown in UI) |
 
 ## 1. One-Click Setup
@@ -23,9 +23,9 @@ python3 ~/.agents/skills/opencode-neon-dispatch/scripts/config_server.py --open
 
 ## 2. Local Web Console
 
-**① Drag-and-Drop Quota Order & Live AGY Balance** (higher pools run first; zero-interruption fallback when empty, interactive terminal tab on 7-day OAuth expiry, and 5-second countdown auto-closing task tabs)
+**① Resource Pools — Drag-and-Drop Order & Live Balance** (higher pools run first; zero-interruption fallback when empty, interactive terminal tab on 7-day OAuth expiry, and 5-second countdown auto-closing task tabs)
 
-![Quota Order](./docs/images/en-order.png)
+![Resource Pools](./docs/images/en-order.png)
 
 **② 7 Official Partner Agents — 1-Click Install & Login** (Windows & macOS)
 
@@ -37,7 +37,7 @@ python3 ~/.agents/skills/opencode-neon-dispatch/scripts/config_server.py --open
 
 ## 3. Notes
 
-- **Third-Party Agent Direct** applies to personal Google AI Ultra (`@gmail.com`) accounts and renews via a 3-second browser sign-in every 7 days.
+- **Third-Party Agent Direct** applies to personal Google AI Ultra (`@gmail.com`) accounts (official 30-day pilot runs through **Jan 9, 2027**) and renews via a 3-second browser sign-in every 7 days; live status (*Available / No Quota / Auth Expired / Discontinued*) is shown directly in the Web Console.
 - **Overage Protection**: Before enabling the API Key pool, set your [AI Studio Monthly Spend Cap](https://aistudio.google.com/spend) at or below your monthly promotional credit.
 - Keep confidential or secret-bearing code routed to **AGY Native Quota**.
 

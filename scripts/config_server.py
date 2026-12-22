@@ -17,6 +17,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -932,6 +933,12 @@ _API_KEY_QUOTA_CACHE: dict = {"ts": 0.0, "data": None}
 _API_KEY_QUOTA_LOCK = threading.Lock()
 
 
+def _subprocess_win_kwargs() -> dict:
+    if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+        return {"creationflags": subprocess.CREATE_NO_WINDOW}
+    return {}
+
+
 def _resolve_raw_bound_api_key() -> str:
     local_file = get_local_api_key_path()
     if local_file.is_file():
@@ -952,6 +959,7 @@ def _resolve_raw_bound_api_key() -> str:
                 encoding="utf-8",
                 errors="ignore",
                 timeout=8,
+                **_subprocess_win_kwargs(),
             )
             if proc.returncode == 0 and proc.stdout.strip():
                 for it in json.loads(proc.stdout.strip()):
@@ -969,6 +977,22 @@ def _detect_local_http_proxy() -> str:
         val = (os.environ.get(env_name) or "").strip()
         if val.startswith("http://") or val.startswith("https://"):
             return val
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Internet Settings") as key:
+                enabled, _ = winreg.QueryValueEx(key, "ProxyEnable")
+                server, _ = winreg.QueryValueEx(key, "ProxyServer")
+                if int(enabled) == 1 and server:
+                    m = re.search(r"(?:https=|http=|^)(?:https?://)?([^;:/\s]+):(\d+)", str(server).strip())
+                    if m:
+                        host, port = m.group(1), int(m.group(2))
+                        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                            s.settimeout(0.2)
+                            if s.connect_ex((host, port)) == 0:
+                                return f"http://{host}:{port}"
+        except Exception:
+            pass
     for port in (7890, 7897, 10808, 10809):
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -1096,6 +1120,7 @@ def get_third_party_models_state(force_refresh: bool = False) -> dict:
                     encoding="utf-8",
                     errors="ignore",
                     timeout=8,
+                    **_subprocess_win_kwargs(),
                 )
                 out_lower = (auth_proc.stdout or "").lower()
                 if "google ai ultra" in out_lower and "stored" in out_lower:
@@ -1130,6 +1155,7 @@ def get_third_party_models_state(force_refresh: bool = False) -> dict:
                     encoding="utf-8",
                     errors="ignore",
                     timeout=10,
+                    **_subprocess_win_kwargs(),
                 )
                 for line in (m_proc.stdout or "").splitlines():
                     s = line.strip()
@@ -1158,12 +1184,128 @@ def get_third_party_models_state(force_refresh: bool = False) -> dict:
         return res
 
 
+_ULTRA_QUOTA_CACHE: dict = {"ts": 0.0, "data": None}
+_ULTRA_QUOTA_LOCK = threading.Lock()
+
+
+def _get_plan_cooldown_candidates() -> list[Path]:
+    cands: list[Path] = []
+    local_app = os.environ.get("LOCALAPPDATA")
+    if local_app:
+        cands.append(Path(local_app) / "opencode-visible-board" / "plan-quota-cooldown.json")
+    home = Path.home()
+    cands.append(home / "Library" / "Application Support" / "opencode-visible-board" / "plan-quota-cooldown.json")
+    cands.append(home / ".cache" / "opencode-visible-board" / "plan-quota-cooldown.json")
+    return cands
+
+
+def classify_ultra_probe_output(returncode: int, combined_output: str, today_ymd: str = "") -> str:
+    """Classify third-party direct probe output into deterministic UI status."""
+    if returncode == 0:
+        return "available"
+    low = (combined_output or "").lower()
+    if re.search(r"pilot.*ended|promotion.*ended|no longer available|discontinued|deprecated|\b410\b|model unavailable:\s*google-ai-plan|providermodelnotfounderror|not eligible for", low):
+        return "pilot_ended"
+    if re.search(r"sign-in expired|invalid_grant|invalid_dpop_proof|unauthenticated|asked to reconnect|token.*expired|re-authenticate|login required|\b401\b", low):
+        return "auth_expired"
+    if re.search(r"reached your monthly google ai ultra allowance|exceeded your current quota|provider\.quota|resource_exhausted|monthly allowance|rate-limited|quota exceeded|\b429\b", low):
+        return "quota_exhausted"
+    ymd = today_ymd or datetime.now().strftime("%Y-%m-%d")
+    if ymd >= "2027-01-10" and re.search(r"\b403\b|\b404\b|forbidden|not found", low):
+        return "pilot_ended"
+    return "net_error"
+
+
+def probe_ultra_plan_quota(force_refresh: bool = False) -> dict:
+    """Live-check third-party agent direct channel status: available / not_logged_in / auth_expired / quota_exhausted / pilot_ended / net_error."""
+    now = time.time()
+    if not force_refresh and _ULTRA_QUOTA_CACHE["data"] is not None and (now - _ULTRA_QUOTA_CACHE["ts"]) < 60:
+        return _ULTRA_QUOTA_CACHE["data"]
+
+    with _ULTRA_QUOTA_LOCK:
+        now = time.time()
+        if not force_refresh and _ULTRA_QUOTA_CACHE["data"] is not None and (now - _ULTRA_QUOTA_CACHE["ts"]) < 60:
+            return _ULTRA_QUOTA_CACHE["data"]
+
+        tp_state = get_third_party_models_state(force_refresh=force_refresh)
+        if not tp_state.get("authenticated"):
+            res = {"status": "not_logged_in", "authenticated": False}
+            _ULTRA_QUOTA_CACHE.update({"ts": time.time(), "data": res})
+            return res
+
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        cooldown_paths = _get_plan_cooldown_candidates()
+        if not force_refresh:
+            for cp in cooldown_paths:
+                if cp.is_file():
+                    try:
+                        raw_cd = json.loads(cp.read_text(encoding="utf-8", errors="ignore"))
+                        cd_date = str(raw_cd.get("date") or raw_cd.get("exhaustedDate") or raw_cd.get("cooldownDate") or "")[:10]
+                        if not cd_date:
+                            cd_date = datetime.fromtimestamp(cp.stat().st_mtime).strftime("%Y-%m-%d")
+                        if cd_date == today_str:
+                            res = {"status": "quota_exhausted", "authenticated": True, "source": "cooldown_cache"}
+                            _ULTRA_QUOTA_CACHE.update({"ts": time.time(), "data": res})
+                            return res
+                    except Exception:
+                        pass
+
+        oc_bin = shutil.which("opencode") or shutil.which("opencode.cmd") or shutil.which("opencode.exe")
+        if not oc_bin:
+            res = {"status": "available", "authenticated": True, "source": "auth_file_only"}
+            _ULTRA_QUOTA_CACHE.update({"ts": time.time(), "data": res})
+            return res
+
+        avail_ids = [m.get("id") for m in (tp_state.get("models") or []) if isinstance(m, dict)]
+        if "gemini-3.5-flash-lite" in avail_ids:
+            probe_model = "google-ai-plan/gemini-3.5-flash-lite#minimal"
+        else:
+            mv = str(load_policy().get("modelVariant") or "gemini-4-neon#high")
+            probe_model = mv if mv.startswith("google-ai-plan/") else f"google-ai-plan/{mv}"
+
+        env = os.environ.copy()
+        proxy_url = _detect_local_http_proxy()
+        if proxy_url:
+            for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+                env[k] = proxy_url
+
+        try:
+            with tempfile.TemporaryDirectory(prefix="agy_ultra_probe_") as tmp_dir:
+                proc = subprocess.run(
+                    [oc_bin, "run", "--standalone", "--auto", "--archived", "--model", probe_model, "1"],
+                    cwd=tmp_dir,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="ignore",
+                    timeout=18,
+                    **_subprocess_win_kwargs(),
+                )
+            combined = f"{proc.stdout or ''}\n{proc.stderr or ''}"
+            status = classify_ultra_probe_output(proc.returncode, combined, today_str)
+            if status == "available":
+                for cp in cooldown_paths:
+                    try:
+                        if cp.is_file():
+                            cp.unlink()
+                    except Exception:
+                        pass
+            res = {"status": status, "authenticated": status != "not_logged_in", "source": "live_probe"}
+        except Exception:
+            res = {"status": "net_error", "authenticated": True, "source": "probe_exception"}
+
+        _ULTRA_QUOTA_CACHE.update({"ts": time.time(), "data": res})
+        return res
+
+
 HTML_PAGE = r"""<!DOCTYPE html>
 <html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>AGY Quota Switch</title>
+<title>AGY 隐藏额度开关</title>
 <style>
   :root {
     --bg: #F8FAFC;
@@ -1334,7 +1476,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   .guide-link:hover { text-decoration: underline; }
 
-  /* Tab 2: Quota Order — Prominent Blue Drag Prompt + 顺序 ①②③ */
+  /* Tab 2: Resource Pools — Prominent Blue Drag Prompt + 顺序 ①②③ */
   .drag-banner {
     font-size: 15.5px;
     font-weight: 750;
@@ -1917,6 +2059,40 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   .u-more.open { display: block; }
 
+  /* Shared Concise GitHub Star Footer across all 4 tabs */
+  .star-footer {
+    margin-top: 22px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    font-size: 12.5px;
+    color: var(--ink-2);
+    flex-wrap: wrap;
+  }
+
+  .star-cta {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: var(--amber-soft);
+    color: #B45309;
+    border: 1px solid #FCD34D;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 4px 12px;
+    border-radius: 999px;
+    text-decoration: none;
+    transition: all 0.14s;
+  }
+
+  .star-cta:hover {
+    background: #FEF3C7;
+    border-color: #F59E0B;
+  }
+
   @media (max-width: 600px) {
     .wrap { margin: 18px auto; }
     .nav { overflow-x: auto; }
@@ -1953,7 +2129,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <div class="guide-card" id="guideContent"></div>
     </section>
 
-    <!-- TAB 2: Quota Order -->
+    <!-- TAB 2: Resource Pools -->
     <section id="panel-priority" class="panel">
       <div class="drag-banner" id="dragTip" data-testid="drag-tip"></div>
       <div class="pool-list" id="poolList" data-testid="pool-card-list"></div>
@@ -1985,6 +2161,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <div class="stats" id="kpiGrid" data-testid="token-kpi-grid"></div>
       <div id="usageList" data-testid="used-agents-ledger-list"></div>
     </section>
+
+    <!-- Shared Footer across all 4 tabs -->
+    <footer class="star-footer" id="starFooter" data-testid="star-footer">
+      <span id="starText"></span>
+      <a class="star-cta" id="starLink" data-testid="star-github-link" href="https://github.com/hongsedaima/agy-hidden-quota" target="_blank" rel="noopener noreferrer"></a>
+    </footer>
   </div>
 
 <script>
@@ -1992,8 +2174,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   const I18N = {
     zh: {
-      brand: "⚡ AGY 额度开关",
-      tabs: { guide: "使用说明", priority: "额度顺序", agents: "第三方Agent", tokens: "用量统计" },
+      brand: "⚡ AGY 隐藏额度开关",
+      tabs: { guide: "使用说明", priority: "资源池配置", agents: "第三方Agent", tokens: "用量统计" },
       dragTip: "↕ 上下拖动对资源池进行排序，排在上面的资源优先使用。",
       orderLabel: (idx) => `顺序 ${CIRCLED_NUMS[idx] || (idx + 1)}`,
       pools: {
@@ -2010,7 +2192,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
       refreshModels: "↻ 刷新读取",
       loadingModels: "正在读取本地工具模型...",
       unauthMsg: "检测到第三方工具尚未登录，请先完成授权登录。",
+      expiredMsg: "检测到 7 天登录授权已到期，请重新登录续期。",
+      pilotEndedMsg: "官方第三方直连试点已结束或通道已停用，请改用下方 API KEY 赠金或 AGY 自有额度。",
+      quotaExhaustedBanner: "检测到当月第三方直连赠送额度已用尽，任务会自动顺延至下一顺位资源池。",
       notloggedBadge: "未登录",
+      ultraExpiredBadge: "登录过期",
+      ultraPilotEndedBadge: "通道已停用",
+      ultraNetErrBadge: "连接失败",
       goLogin: "去登录 →",
       recheckLogin: "重新检测",
       apiHasQuota: "有额度",
@@ -2063,6 +2251,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
       inTok: "输入",
       outTok: "输出",
       cacheTok: "缓存",
+      starPrompt: "觉得好用？回 GitHub 点亮一颗 Star 支持持续更新",
+      starBtn: "⭐ 去点 Star ↗",
       guideHtml: `
         <div class="guide-sec">
           <h2 class="guide-h">1. 能干什么</h2>
@@ -2083,7 +2273,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
               <tbody>
                 <tr>
                   <td><a class="guide-link" data-testid="guide-link-ultra" href="https://ai.dev/connect" target="_blank" rel="noopener noreferrer">第三方Agent直连 ↗</a></td>
-                  <td>✅ 可用</td>
+                  <td>✅ 可用（试点至 2027.01.09）</td>
                   <td>—</td>
                   <td><strong>绑定第三方Agent</strong></td>
                 </tr>
@@ -2110,8 +2300,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
       `
     },
     en: {
-      brand: "⚡ AGY Quota Switch",
-      tabs: { guide: "Guide", priority: "Quota Order", agents: "3P Agents", tokens: "Usage" },
+      brand: "⚡ AGY Hidden Quota Switch",
+      tabs: { guide: "Guide", priority: "Resource Pools", agents: "3P Agents", tokens: "Usage" },
       dragTip: "↕ Drag up or down to reorder resource pools. Higher pools are used first.",
       orderLabel: (idx) => `Order ${CIRCLED_NUMS[idx] || (idx + 1)}`,
       pools: {
@@ -2128,7 +2318,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
       refreshModels: "↻ Refresh",
       loadingModels: "Reading models from local agent...",
       unauthMsg: "Third-party agent is not signed in yet. Please sign in first.",
+      expiredMsg: "7-day sign-in authorization has expired. Please sign in again to renew.",
+      pilotEndedMsg: "Official third-party direct pilot has ended or channel is discontinued. Use API KEY Credits or AGY Native Quota below.",
+      quotaExhaustedBanner: "Monthly third-party direct allowance is exhausted. Tasks will automatically fall back to the next pool.",
       notloggedBadge: "Not signed in",
+      ultraExpiredBadge: "Auth Expired",
+      ultraPilotEndedBadge: "Discontinued",
+      ultraNetErrBadge: "Offline",
       goLogin: "Sign In →",
       recheckLogin: "Re-check",
       apiHasQuota: "Available",
@@ -2181,6 +2377,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
       inTok: "In",
       outTok: "Out",
       cacheTok: "Cache",
+      starPrompt: "Find this useful? Star it on GitHub to support future updates",
+      starBtn: "⭐ Star on GitHub ↗",
       guideHtml: `
         <div class="guide-sec">
           <h2 class="guide-h">1. What It Does</h2>
@@ -2201,7 +2399,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
               <tbody>
                 <tr>
                   <td><a class="guide-link" data-testid="guide-link-ultra" href="https://ai.dev/connect" target="_blank" rel="noopener noreferrer">Third-Party Agent Direct ↗</a></td>
-                  <td>✅ Available</td>
+                  <td>✅ Available (Pilot thru Jan 9, 2027)</td>
                   <td>—</td>
                   <td><strong>Bind Third-Party Agent</strong></td>
                 </tr>
@@ -2246,6 +2444,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   let state = { modelVariant: "gemini-4-neon#high", pools: [] };
   let agyUsage = null;
   let tpModelsState = null;
+  let ultraQuotaState = { loading: true, status: "checking" };
   let apiKeyStatus = { configured: false, maskedKey: "" };
   let apiQuotaState = { loading: true, bound: false, hasQuota: null, invalidKey: false };
   let dirty = false;
@@ -2367,6 +2566,25 @@ HTML_PAGE = r"""<!DOCTYPE html>
     renderPools();
   }
 
+  async function refreshUltraQuota(forceRefresh = false) {
+    ultraQuotaState = { ...ultraQuotaState, loading: true };
+    renderPools();
+    try {
+      const r = await fetch(`/api/ultra-plan-quota?refresh=${forceRefresh ? "1" : "0"}`, { cache: "no-store" });
+      const d = await r.json();
+      ultraQuotaState = {
+        loading: false,
+        status: d.status || (d.authenticated ? "available" : "not_logged_in")
+      };
+    } catch (_) {
+      ultraQuotaState = {
+        loading: false,
+        status: (tpModelsState && tpModelsState.authenticated) ? "net_error" : "not_logged_in"
+      };
+    }
+    renderPools();
+  }
+
   async function loadApiKeyStatus() {
     try {
       const r = await fetch("/api/api-key-status", { cache: "no-store" });
@@ -2400,10 +2618,21 @@ HTML_PAGE = r"""<!DOCTYPE html>
     if (!tpModelsState) {
       return `<div>${L.loadingModels}</div>`;
     }
-    if (!tpModelsState.authenticated || !tpModelsState.models || !tpModelsState.models.length) {
+    if (ultraQuotaState.status === "pilot_ended") {
+      return `
+        <div class="unauth-box" data-testid="ultra-pilot-ended-box">
+          <span style="color:var(--red);font-weight:650;">${L.pilotEndedMsg}</span>
+          <div class="unauth-actions">
+            <button type="button" class="act-btn" data-act="recheck-auth" data-testid="ultra-recheck-btn">${L.recheckLogin}</button>
+          </div>
+        </div>
+      `;
+    }
+    if (ultraQuotaState.status === "auth_expired" || !tpModelsState.authenticated || !tpModelsState.models || !tpModelsState.models.length) {
+      const msg = ultraQuotaState.status === "auth_expired" ? L.expiredMsg : L.unauthMsg;
       return `
         <div class="unauth-box" data-testid="ultra-unauth-box">
-          <span>${L.unauthMsg}</span>
+          <span>${msg}</span>
           <div class="unauth-actions">
             <button type="button" class="act-btn" data-act="recheck-auth" data-testid="ultra-recheck-btn">${L.recheckLogin}</button>
             <button type="button" class="act-btn blue" data-act="goto-login" data-testid="ultra-goto-login-btn">${L.goLogin}</button>
@@ -2411,6 +2640,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
         </div>
       `;
     }
+
+    const quotaNoticeHtml = ultraQuotaState.status === "quota_exhausted"
+      ? `<p class="cap-hint" style="margin-top:0;margin-bottom:12px;" data-testid="ultra-exhausted-banner">${L.quotaExhaustedBanner}</p>`
+      : "";
 
     const cur = parseModelVariant(state.modelVariant);
     const matchedModel = tpModelsState.models.find(m => m.id === cur.model) || tpModelsState.models[0];
@@ -2438,6 +2671,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     }).join("");
 
     return `
+      ${quotaNoticeHtml}
       <div class="opt-group" data-testid="ultra-model-picker">
         <div class="opt-head">
           <span>${L.defaultModel}</span>
@@ -2500,16 +2734,35 @@ HTML_PAGE = r"""<!DOCTYPE html>
       let leftBadge = "";
       if (isAgy && agyUsage && agyUsage.available) {
         leftBadge = `<span class="quota-badge" data-testid="agy-quota-badge">${L.agyAvail(agyUsage.fiveHourPct, agyUsage.weeklyPct)}</span>`;
-      } else if (isUltra && tpModelsState) {
-        if (tpModelsState.authenticated) {
-          leftBadge = `<span class="model-badge" data-testid="ultra-model-badge">${curMV.model} · ${curMV.effort}</span>`;
-        } else {
-          leftBadge = `<span class="warn-badge" data-testid="ultra-unauth-badge">${L.notloggedBadge}</span>`;
-        }
+      } else if (isUltra && !ultraQuotaState.loading && ultraQuotaState.status === "available") {
+        leftBadge = `<span class="model-badge" data-testid="ultra-model-badge">${curMV.model} · ${curMV.effort}</span>`;
       }
 
-      let apiRightQuotaHtml = "";
-      if (isApi) {
+      let rightStatusHtml = "";
+      if (isUltra) {
+        let uBadge = "";
+        if (ultraQuotaState.loading) {
+          uBadge = `<span class="model-badge" data-testid="ultra-quota-status">${L.apiChecking}...</span>`;
+        } else if (ultraQuotaState.status === "available") {
+          uBadge = `<span class="ok-mini-badge" data-testid="ultra-quota-status">${L.apiHasQuota}</span>`;
+        } else if (ultraQuotaState.status === "not_logged_in") {
+          uBadge = `<span class="warn-badge" data-testid="ultra-quota-status">${L.notloggedBadge}</span>`;
+        } else if (ultraQuotaState.status === "auth_expired") {
+          uBadge = `<span class="warn-badge" data-testid="ultra-quota-status">${L.ultraExpiredBadge}</span>`;
+        } else if (ultraQuotaState.status === "quota_exhausted") {
+          uBadge = `<span class="no-quota-badge" data-testid="ultra-quota-status">${L.apiNoQuota}</span>`;
+        } else if (ultraQuotaState.status === "pilot_ended") {
+          uBadge = `<span class="no-quota-badge" data-testid="ultra-quota-status">${L.ultraPilotEndedBadge}</span>`;
+        } else {
+          uBadge = `<span class="warn-badge" data-testid="ultra-quota-status">${L.ultraNetErrBadge}</span>`;
+        }
+        rightStatusHtml = `
+          <span class="api-quota-box">
+            ${uBadge}
+            <button type="button" class="refresh-icon-btn ${ultraQuotaState.loading ? "spinning" : ""}" data-act="refresh-ultra-quota" data-testid="ultra-quota-refresh-btn" title="${L.apiRefreshTitle}" aria-label="${L.apiRefreshTitle}">${REFRESH_SVG}</button>
+          </span>
+        `;
+      } else if (isApi) {
         let qBadge = "";
         if (apiQuotaState.loading) {
           qBadge = `<span class="model-badge" data-testid="api-quota-status">${L.apiChecking}...</span>`;
@@ -2526,7 +2779,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         } else {
           qBadge = `<span class="model-badge" data-testid="api-quota-status">—</span>`;
         }
-        apiRightQuotaHtml = `
+        rightStatusHtml = `
           <span class="api-quota-box">
             ${qBadge}
             <button type="button" class="refresh-icon-btn ${apiQuotaState.loading ? "spinning" : ""}" data-act="refresh-api-quota" data-testid="api-quota-refresh-btn" title="${L.apiRefreshTitle}" aria-label="${L.apiRefreshTitle}">${REFRESH_SVG}</button>
@@ -2578,7 +2831,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
             ${note}
           </div>
           <div class="pool-right">
-            ${apiRightQuotaHtml}
+            ${rightStatusHtml}
             ${extraRight}
             ${toggleHtml}
           </div>
@@ -2603,12 +2856,20 @@ HTML_PAGE = r"""<!DOCTYPE html>
       }
 
       if (isUltra) {
+        const uRefBtn = div.querySelector('[data-act="refresh-ultra-quota"]');
+        if (uRefBtn) {
+          uRefBtn.addEventListener("click", e => {
+            e.stopPropagation();
+            loadThirdPartyModels(true);
+            refreshUltraQuota(true);
+          });
+        }
         const gotoBtn = div.querySelector('[data-act="goto-login"]');
         if (gotoBtn) gotoBtn.addEventListener("click", () => switchTab("agents"));
         const recheckBtn = div.querySelector('[data-act="recheck-auth"]');
-        if (recheckBtn) recheckBtn.addEventListener("click", () => loadThirdPartyModels(true));
+        if (recheckBtn) recheckBtn.addEventListener("click", () => { loadThirdPartyModels(true); refreshUltraQuota(true); });
         const refBtn = div.querySelector('[data-act="refresh-models"]');
-        if (refBtn) refBtn.addEventListener("click", () => loadThirdPartyModels(true));
+        if (refBtn) refBtn.addEventListener("click", () => { loadThirdPartyModels(true); refreshUltraQuota(true); });
 
         div.querySelectorAll("[data-select-model]").forEach(b => {
           b.addEventListener("click", () => {
@@ -2842,6 +3103,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
     const L = t();
     document.title = L.brand.replace("⚡ ", "");
     document.getElementById("brandTitle").textContent = L.brand;
+    document.getElementById("starText").textContent = L.starPrompt;
+    document.getElementById("starLink").textContent = L.starBtn;
     document.querySelectorAll(".nav-btn").forEach(b => {
       b.textContent = L.tabs[b.dataset.tab] || "";
     });
@@ -2895,6 +3158,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
   });
 
   (async () => {
+    const _qs = new URLSearchParams(window.location.search);
+    const _hd = Number(_qs.get("hidpi") || "0");
+    if (_hd >= 1.1 && _hd <= 4) { document.documentElement.style.zoom = String(_hd); }
+    if (_qs.get("hide_footer") === "1") { document.getElementById("starFooter").style.display = "none"; }
     try { localStorage.removeItem("agy_quota_lang"); } catch (_) {}
     setLang(detectBrowserLang(), false);
 
@@ -2910,6 +3177,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     renderAll();
 
     loadThirdPartyModels(false);
+    refreshUltraQuota(false);
     loadApiKeyStatus();
     refreshApiQuota(false);
     fetch("/api/agy-usage", { cache: "no-store" })
@@ -2956,6 +3224,12 @@ class ConfigHandler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(parsed_url.query)
             force = (qs.get("refresh") or ["0"])[0] == "1"
             self._send_json(200, probe_api_key_quota(force_refresh=force))
+            return
+        if self.path.startswith("/api/ultra-plan-quota"):
+            parsed_url = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(parsed_url.query)
+            force = (qs.get("refresh") or ["0"])[0] == "1"
+            self._send_json(200, probe_ultra_plan_quota(force_refresh=force))
             return
         if self.path.startswith("/api/third-party-models"):
             parsed_url = urllib.parse.urlparse(self.path)
@@ -3040,6 +3314,7 @@ def main() -> int:
     port = pick_port(args.port)
     threading.Thread(target=get_agy_quota_remaining, daemon=True).start()
     threading.Thread(target=get_third_party_models_state, daemon=True).start()
+    threading.Thread(target=probe_ultra_plan_quota, daemon=True).start()
     threading.Thread(target=probe_api_key_quota, daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", port), ConfigHandler)
     url = f"http://127.0.0.1:{port}/"
