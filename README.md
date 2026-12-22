@@ -5,7 +5,7 @@
 | 资源池 | Google AI Ultra | Google AI Pro | 配置方法 |
 | :--- | :---: | :---: | :--- |
 | **第三方Agent直连** *([ai.dev/connect](https://ai.dev/connect))* | ✅ 可用 | — | 绑定第三方 Agent *(OpenCode / OpenClaw / fx / Pi / omp / Hermes / Amp)* |
-| **API Key 赠金池** *([Developer Program](https://developers.google.com/program/my-benefits))* | ✅ \$40 或 \$100/月 | ✅ \$10/月 | 在本地网页直接粘贴 AI Studio API Key |
+| **API KEY 赠金** *([官方规则](https://developers.google.com/program/plans-and-pricing))* | ✅ \$40 或 \$100/月 | ✅ \$10/月 | 在本地网页直接粘贴验证 AI Studio API Key（实时检测有/无额度） |
 | **AGY 自有额度** | ✅ 可用 | ✅ 可用 | 客户端自带（网页实时显示 5 小时与本周余量） |
 
 ## 1. 一键安装与启动

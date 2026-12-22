@@ -5,7 +5,7 @@
 | Resource Pool | Google AI Ultra | Google AI Pro | Setup Method |
 | :--- | :---: | :---: | :--- |
 | **Third-Party Agent Direct** *([ai.dev/connect](https://ai.dev/connect))* | ✅ Available | — | Bind 3P Agent *(OpenCode / OpenClaw / fx / Pi / omp / Hermes / Amp)* |
-| **API Key Credit Pool** *([Developer Program](https://developers.google.com/program/my-benefits))* | ✅ \$40 or \$100/mo | ✅ \$10/mo | Paste AI Studio API Key directly in Web Console |
+| **API KEY Credits** *([Official Rules](https://developers.google.com/program/plans-and-pricing))* | ✅ \$40 or \$100/mo | ✅ \$10/mo | Paste & verify AI Studio API Key directly in Web Console |
 | **AGY Native Quota** | ✅ Available | ✅ Available | Built-in (live 5-hour & weekly remaining % shown in UI) |
 
 ## 1. One-Click Setup

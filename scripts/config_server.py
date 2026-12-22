@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
@@ -164,13 +165,18 @@ def get_gemini_md_path() -> Path:
 
 
 def default_policy() -> dict:
+    has_key = False
+    try:
+        has_key = bool(_resolve_raw_bound_api_key())
+    except Exception:
+        pass
     return {
         "version": 1,
         "updatedAt": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
         "modelVariant": "gemini-4-neon#high",
         "pools": [
             {"id": "ultra_plan", "enabled": True},
-            {"id": "api_key", "enabled": False},
+            {"id": "api_key", "enabled": has_key},
             {"id": "agy_native", "enabled": True, "lockedOn": True},
         ],
     }
@@ -807,11 +813,47 @@ def get_api_key_status(force_refresh: bool = False) -> dict:
     return res
 
 
+def validate_candidate_api_key(candidate_key: str) -> dict:
+    """Live-verify a candidate Gemini API Key against Google's endpoint before allowing save."""
+    key = (candidate_key or "").strip()
+    if len(key) < 16 or any(ch.isspace() for ch in key):
+        return {"valid": False, "hasQuota": False, "error": "invalid_api_key"}
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-lite:generateContent?key={urllib.parse.quote(key)}"
+    body = json.dumps({"contents": [{"parts": [{"text": "1"}]}], "generationConfig": {"maxOutputTokens": 1}}).encode("utf-8")
+    proxy_url = _detect_local_http_proxy()
+    handlers = [urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})] if proxy_url else []
+    opener = urllib.request.build_opener(*handlers)
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+
+    try:
+        with opener.open(req, timeout=8) as resp:
+            if 200 <= resp.status < 300:
+                return {"valid": True, "hasQuota": True, "error": ""}
+    except urllib.error.HTTPError as e:
+        err_txt = ""
+        try:
+            err_txt = e.read().decode("utf-8", errors="ignore").lower()
+        except Exception:
+            pass
+        if e.code in (400, 403) and any(w in err_txt for w in ("api_key_invalid", "api key not valid", "invalid argument", "unauthenticated", "permission_denied")):
+            return {"valid": False, "hasQuota": False, "error": "invalid_api_key"}
+        if e.code in (429, 402) or any(w in err_txt for w in ("spending cap", "spend cap", "quota", "resource_exhausted", "billing", "credit")):
+            # Key authenticated successfully against the Google Cloud project; project is currently at spend/quota cap
+            return {"valid": True, "hasQuota": False, "error": ""}
+        return {"valid": False, "hasQuota": False, "error": "invalid_api_key"}
+    except Exception:
+        return {"valid": False, "hasQuota": False, "error": "network_error"}
+
+    return {"valid": False, "hasQuota": False, "error": "invalid_api_key"}
+
+
 def save_api_key_binding(raw_payload: dict) -> dict:
-    """Persist user-pasted Gemini API Key locally (0600) and sync into OpenCode credentials via stdin."""
+    """Verify candidate Gemini API Key live against Google; only persist & enable pool when valid."""
     key = str((raw_payload or {}).get("apiKey") or "").strip()
-    if len(key) < 12 or any(ch.isspace() for ch in key):
-        return {"ok": False, "error": "invalid_api_key_format"}
+    ver = validate_candidate_api_key(key)
+    if not ver["valid"]:
+        return {"ok": False, "error": ver["error"] or "invalid_api_key"}
 
     key_path = get_local_api_key_path()
     key_path.parent.mkdir(parents=True, exist_ok=True)
@@ -875,7 +917,121 @@ def save_api_key_binding(raw_payload: dict) -> dict:
 
     masked = mask_secret_key(key)
     _API_KEY_STATUS_CACHE.update({"ts": time.time(), "data": {"configured": True, "maskedKey": masked, "source": "web_console"}})
-    return {"ok": True, "maskedKey": masked, "opencodeSynced": oc_synced}
+    _API_KEY_QUOTA_CACHE.update({"ts": time.time(), "data": {"bound": True, "hasQuota": ver["hasQuota"], "invalidKey": False}})
+
+    # Automatically enable api_key pool when a valid key is bound
+    cur_pol = load_policy()
+    for p in cur_pol.get("pools", []):
+        if p.get("id") == "api_key":
+            p["enabled"] = True
+    saved_pol = save_policy(cur_pol)["policy"]
+    return {"ok": True, "maskedKey": masked, "hasQuota": ver["hasQuota"], "opencodeSynced": oc_synced, "policy": saved_pol}
+
+
+_API_KEY_QUOTA_CACHE: dict = {"ts": 0.0, "data": None}
+_API_KEY_QUOTA_LOCK = threading.Lock()
+
+
+def _resolve_raw_bound_api_key() -> str:
+    local_file = get_local_api_key_path()
+    if local_file.is_file():
+        try:
+            obj = json.loads(local_file.read_text(encoding="utf-8"))
+            k = str(obj.get("apiKey") or "").strip()
+            if k:
+                return k
+        except Exception:
+            pass
+    oc_bin = shutil.which("opencode") or shutil.which("opencode.cmd") or shutil.which("opencode.exe")
+    if oc_bin:
+        try:
+            proc = subprocess.run(
+                [oc_bin, "auth", "export", "--standalone"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="ignore",
+                timeout=8,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                for it in json.loads(proc.stdout.strip()):
+                    if isinstance(it, dict) and it.get("integrationID") == "google":
+                        k = str(((it.get("value") or {}).get("key")) or "").strip()
+                        if k:
+                            return k
+        except Exception:
+            pass
+    return ""
+
+
+def _detect_local_http_proxy() -> str:
+    for env_name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY"):
+        val = (os.environ.get(env_name) or "").strip()
+        if val.startswith("http://") or val.startswith("https://"):
+            return val
+    for port in (7890, 7897, 10808, 10809):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.settimeout(0.2)
+                if s.connect_ex(("127.0.0.1", port)) == 0:
+                    return f"http://127.0.0.1:{port}"
+        except Exception:
+            pass
+    return ""
+
+
+def probe_api_key_quota(force_refresh: bool = False) -> dict:
+    """Probe Gemini API with a 1-token lightweight call to determine whether quota/spend-cap is available."""
+    now = time.time()
+    if not force_refresh and _API_KEY_QUOTA_CACHE["data"] is not None and (now - _API_KEY_QUOTA_CACHE["ts"]) < 60:
+        return _API_KEY_QUOTA_CACHE["data"]
+
+    with _API_KEY_QUOTA_LOCK:
+        now = time.time()
+        if not force_refresh and _API_KEY_QUOTA_CACHE["data"] is not None and (now - _API_KEY_QUOTA_CACHE["ts"]) < 60:
+            return _API_KEY_QUOTA_CACHE["data"]
+
+        raw_key = _resolve_raw_bound_api_key()
+        if not raw_key:
+            res = {"bound": False, "hasQuota": None, "invalidKey": False}
+            _API_KEY_QUOTA_CACHE.update({"ts": time.time(), "data": res})
+            return res
+
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-lite:generateContent?key={urllib.parse.quote(raw_key)}"
+        body = json.dumps({"contents": [{"parts": [{"text": "1"}]}], "generationConfig": {"maxOutputTokens": 1}}).encode("utf-8")
+        proxy_url = _detect_local_http_proxy()
+        handlers = [urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})] if proxy_url else []
+        opener = urllib.request.build_opener(*handlers)
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+
+        try:
+            with opener.open(req, timeout=8) as resp:
+                if 200 <= resp.status < 300:
+                    res = {"bound": True, "hasQuota": True, "invalidKey": False}
+                    _API_KEY_QUOTA_CACHE.update({"ts": time.time(), "data": res})
+                    return res
+        except urllib.error.HTTPError as e:
+            err_txt = ""
+            try:
+                err_txt = e.read().decode("utf-8", errors="ignore").lower()
+            except Exception:
+                pass
+            if e.code in (400, 403) and ("api_key_invalid" in err_txt or "api key not valid" in err_txt):
+                res = {"bound": True, "hasQuota": False, "invalidKey": True}
+            elif e.code in (429, 402) or any(w in err_txt for w in ("spending cap", "spend cap", "quota", "resource_exhausted", "billing", "credit")):
+                res = {"bound": True, "hasQuota": False, "invalidKey": False}
+            else:
+                res = {"bound": True, "hasQuota": False, "invalidKey": False}
+            _API_KEY_QUOTA_CACHE.update({"ts": time.time(), "data": res})
+            return res
+        except Exception:
+            res = {"bound": True, "hasQuota": None, "invalidKey": False}
+            _API_KEY_QUOTA_CACHE.update({"ts": time.time(), "data": res})
+            return res
+
+        res = {"bound": True, "hasQuota": None, "invalidKey": False}
+        _API_KEY_QUOTA_CACHE.update({"ts": time.time(), "data": res})
+        return res
 
 
 _TP_MODELS_CACHE: dict = {"ts": 0.0, "data": None}
@@ -1019,10 +1175,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
     --line: #E2E8F0;
     --blue: #2563EB;
     --blue-soft: #EFF6FF;
-    --green: #10B981;
+    --green: #059669;
     --green-soft: #ECFDF5;
     --amber: #D97706;
     --amber-soft: #FFFBEB;
+    --red: #DC2626;
+    --red-soft: #FEF2F2;
     --radius: 12px;
   }
 
@@ -1087,7 +1245,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   /* Row 2: Dedicated Main Menu Bar */
   .nav-row {
-    margin-bottom: 20px;
+    margin-bottom: 18px;
   }
 
   .nav {
@@ -1168,8 +1326,27 @@ HTML_PAGE = r"""<!DOCTYPE html>
     color: var(--ink);
   }
 
-  /* Tab 2: Quota Order */
-  .drag-tip {
+  .guide-link {
+    color: var(--blue);
+    text-decoration: none;
+    font-weight: 700;
+  }
+
+  .guide-link:hover { text-decoration: underline; }
+
+  /* Tab 2: Quota Order — Prominent Blue Drag Prompt + 顺序 ①②③ */
+  .drag-banner {
+    font-size: 15.5px;
+    font-weight: 750;
+    color: var(--blue);
+    background: var(--blue-soft);
+    border: 1px solid #BFDBFE;
+    padding: 10px 14px;
+    border-radius: 10px;
+    margin: 0 0 12px;
+  }
+
+  .usage-tip {
     font-size: 13px;
     color: var(--ink-2);
     margin: 0 0 12px 2px;
@@ -1190,7 +1367,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   .pool-item:active { cursor: grabbing; }
-  .pool-item.off { opacity: 0.65; }
+  .pool-item.off { opacity: 0.72; }
   .pool-item.drag-over { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); }
 
   .pool-bar {
@@ -1204,7 +1381,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .pool-left {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 9px;
     min-width: 0;
     flex-wrap: wrap;
   }
@@ -1213,24 +1390,24 @@ HTML_PAGE = r"""<!DOCTYPE html>
     user-select: none;
     color: var(--muted);
     font-size: 15px;
-    padding: 0 3px;
+    padding: 0 2px;
   }
 
-  .rank {
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    font-size: 11.5px;
+  .order-pill {
+    font-size: 12px;
     font-weight: 750;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
+    padding: 2px 9px;
+    border-radius: 999px;
     background: var(--subtle);
-    color: var(--muted);
+    color: var(--ink-2);
     flex-shrink: 0;
+    white-space: nowrap;
   }
 
-  .rank.on { background: var(--blue); color: #FFF; }
+  .order-pill.on {
+    background: var(--blue);
+    color: #FFF;
+  }
 
   .pool-name {
     font-size: 14.5px;
@@ -1256,12 +1433,23 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   .ok-mini-badge {
-    font-size: 11.5px;
-    font-weight: 650;
+    font-size: 12px;
+    font-weight: 680;
     color: var(--green);
     background: var(--green-soft);
     padding: 2px 8px;
     border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  .no-quota-badge {
+    font-size: 12px;
+    font-weight: 680;
+    color: var(--red);
+    background: var(--red-soft);
+    padding: 2px 8px;
+    border-radius: 999px;
+    white-space: nowrap;
   }
 
   .warn-badge {
@@ -1271,6 +1459,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     background: var(--amber-soft);
     padding: 2px 8px;
     border-radius: 999px;
+    white-space: nowrap;
   }
 
   .pool-note {
@@ -1281,8 +1470,44 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .pool-right {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     flex-shrink: 0;
+  }
+
+  .api-quota-box {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .refresh-icon-btn {
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--ink-2);
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    transition: all 0.15s;
+  }
+
+  .refresh-icon-btn:hover {
+    background: var(--blue-soft);
+    color: var(--blue);
+    border-color: #93C5FD;
+  }
+
+  @keyframes spin360 {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+
+  .refresh-icon-btn.spinning svg {
+    animation: spin360 0.7s linear infinite;
   }
 
   .quiet-link, .quiet-btn {
@@ -1340,7 +1565,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   .drawer {
     display: none;
-    padding: 12px 16px 14px 46px;
+    padding: 16px 18px 18px 46px;
     border-top: 1px solid var(--subtle);
     font-size: 12.5px;
     color: var(--ink-2);
@@ -1429,12 +1654,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   .unauth-actions { display: flex; gap: 6px; }
 
-  /* Direct Web UI API Key Bind Row */
   .key-bind-row {
     display: flex;
     align-items: center;
     gap: 8px;
-    margin-bottom: 9px;
+    margin-bottom: 16px;
   }
 
   .key-input {
@@ -1444,17 +1668,30 @@ HTML_PAGE = r"""<!DOCTYPE html>
     background: var(--bg);
     color: var(--ink);
     font-size: 12.5px;
-    padding: 7px 10px;
+    padding: 8px 11px;
     border-radius: 7px;
     outline: none;
   }
 
   .key-input:focus { border-color: var(--blue); background: #FFF; }
+  .key-input.invalid { border-color: var(--red); background: var(--red-soft); }
+
+  .key-err {
+    display: none;
+    color: var(--red);
+    font-size: 12px;
+    font-weight: 680;
+    margin: -8px 0 14px;
+  }
+
+  .key-err.show { display: block; }
 
   .cap-hint {
-    font-size: 12px;
-    color: var(--ink-2);
-    margin: 0 0 8px;
+    font-size: 12.5px;
+    font-weight: 650;
+    color: var(--red);
+    line-height: 1.6;
+    margin: 0 0 16px;
   }
 
   .links-inline {
@@ -1619,7 +1856,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .act-btn.blue { background: var(--blue); border-color: var(--blue); color: #FFF; }
   .act-btn.done { background: var(--green-soft); border-color: #6EE7B7; color: var(--green); }
 
-  /* Tab 4: Usage Stats — Unified Sans-Serif Font (Including '亿' / '万') */
+  /* Tab 4: Usage Stats */
   .stats {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
@@ -1686,6 +1923,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     .nav-btn { padding: 6px 8px; font-size: 12px; }
     .stats { grid-template-columns: 1fr; }
     .drawer { padding-left: 16px; }
+    .pool-bar { flex-wrap: wrap; }
   }
 </style>
 </head>
@@ -1717,7 +1955,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
     <!-- TAB 2: Quota Order -->
     <section id="panel-priority" class="panel">
-      <p class="drag-tip" id="dragTip" data-testid="drag-tip"></p>
+      <div class="drag-banner" id="dragTip" data-testid="drag-tip"></div>
       <div class="pool-list" id="poolList" data-testid="pool-card-list"></div>
       <div class="foot-actions">
         <div>
@@ -1743,21 +1981,24 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
     <!-- TAB 4: Usage Stats -->
     <section id="panel-tokens" class="panel">
-      <p class="drag-tip" id="usageTip" data-testid="usage-tip"></p>
+      <p class="usage-tip" id="usageTip" data-testid="usage-tip"></p>
       <div class="stats" id="kpiGrid" data-testid="token-kpi-grid"></div>
       <div id="usageList" data-testid="used-agents-ledger-list"></div>
     </section>
   </div>
 
 <script>
+  const CIRCLED_NUMS = ["①", "②", "③", "④"];
+
   const I18N = {
     zh: {
       brand: "⚡ AGY 额度开关",
       tabs: { guide: "使用说明", priority: "额度顺序", agents: "第三方Agent", tokens: "用量统计" },
-      dragTip: "上下拖动对资源池进行排序，排在上面的资源优先使用。",
+      dragTip: "↕ 上下拖动对资源池进行排序，排在上面的资源优先使用。",
+      orderLabel: (idx) => `顺序 ${CIRCLED_NUMS[idx] || (idx + 1)}`,
       pools: {
         ultra_plan: "第三方Agent直连",
-        api_key: "API Key 赠金池",
+        api_key: "API KEY 赠金",
         agy_native: "AGY 自有额度"
       },
       agyAvail: (h, w) => `可用：5小时${h}%、本周${w}%`,
@@ -1772,13 +2013,19 @@ HTML_PAGE = r"""<!DOCTYPE html>
       notloggedBadge: "未登录",
       goLogin: "去登录 →",
       recheckLogin: "重新检测",
-      keyBoundBadge: "已绑定 Key",
-      keyUnboundBadge: "未绑定 Key",
+      apiHasQuota: "有额度",
+      apiNoQuota: "无额度",
+      apiChecking: "检测中",
+      apiNoKey: "未绑 Key",
+      apiInvalidKey: "Key 无效",
+      apiRefreshTitle: "点击立即刷新额度状态",
       keyPlaceholderBound: (m) => `已绑定 (${m})，粘贴新 API Key 可覆盖`,
       keyPlaceholderEmpty: "在此直接粘贴 AI Studio API Key",
-      bindKeyBtn: "保存绑定",
-      bindingKey: "绑定中",
-      keySaved: "✓ 已绑定",
+      bindKeyBtn: "验证并保存",
+      bindingKey: "验证中...",
+      keySaved: "✓ 验证通过已保存",
+      keyInvalidErr: "❌ API Key 验证无效，未能通过 Google 接口校验，未保存。",
+      keyNetErr: "❌ 无法连接验证接口，未保存，请检查网络或代理。",
       capNotice: "防超支提示：请在官方「设消费封顶」将月度上限设为不超过当月赠金额度。",
       claimCredits: "领赠金 ↗",
       getApiKey: "拿 API Key ↗",
@@ -1835,13 +2082,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
               </thead>
               <tbody>
                 <tr>
-                  <td><strong>第三方Agent直连</strong></td>
+                  <td><a class="guide-link" data-testid="guide-link-ultra" href="https://ai.dev/connect" target="_blank" rel="noopener noreferrer">第三方Agent直连 ↗</a></td>
                   <td>✅ 可用</td>
                   <td>—</td>
                   <td><strong>绑定第三方Agent</strong></td>
                 </tr>
                 <tr>
-                  <td><strong>API Key 赠金池</strong></td>
+                  <td><a class="guide-link" data-testid="guide-link-api" href="https://developers.google.com/program/plans-and-pricing" target="_blank" rel="noopener noreferrer">API KEY 赠金 ↗</a></td>
                   <td>✅ 可用（$40 或 $100/月）</td>
                   <td>✅ 可用（$10/月）</td>
                   <td><strong>绑定API KEY</strong></td>
@@ -1865,10 +2112,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
     en: {
       brand: "⚡ AGY Quota Switch",
       tabs: { guide: "Guide", priority: "Quota Order", agents: "3P Agents", tokens: "Usage" },
-      dragTip: "Drag up or down to reorder resource pools. Higher pools are used first.",
+      dragTip: "↕ Drag up or down to reorder resource pools. Higher pools are used first.",
+      orderLabel: (idx) => `Order ${CIRCLED_NUMS[idx] || (idx + 1)}`,
       pools: {
         ultra_plan: "Third-Party Agent Direct",
-        api_key: "API Key Credit Pool",
+        api_key: "API KEY Credits",
         agy_native: "AGY Native Quota"
       },
       agyAvail: (h, w) => `Available: 5h ${h}%, Weekly ${w}%`,
@@ -1883,13 +2131,19 @@ HTML_PAGE = r"""<!DOCTYPE html>
       notloggedBadge: "Not signed in",
       goLogin: "Sign In →",
       recheckLogin: "Re-check",
-      keyBoundBadge: "Key Bound",
-      keyUnboundBadge: "No Key",
+      apiHasQuota: "Available",
+      apiNoQuota: "No Quota",
+      apiChecking: "Checking",
+      apiNoKey: "No Key",
+      apiInvalidKey: "Invalid Key",
+      apiRefreshTitle: "Click to refresh quota status now",
       keyPlaceholderBound: (m) => `Bound (${m}) — paste a new API Key to replace`,
       keyPlaceholderEmpty: "Paste your AI Studio API Key directly here",
-      bindKeyBtn: "Save Key",
-      bindingKey: "Saving",
-      keySaved: "✓ Bound",
+      bindKeyBtn: "Verify & Save",
+      bindingKey: "Verifying...",
+      keySaved: "✓ Verified & Saved",
+      keyInvalidErr: "❌ Invalid API Key — failed Google API verification, not saved.",
+      keyNetErr: "❌ Verification request failed — check network/proxy, not saved.",
       capNotice: "Overage protection: Set your official AI Studio Monthly Spend Cap at or below your monthly credit.",
       claimCredits: "Claim Credits ↗",
       getApiKey: "Get API Key ↗",
@@ -1946,13 +2200,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
               </thead>
               <tbody>
                 <tr>
-                  <td><strong>Third-Party Agent Direct</strong></td>
+                  <td><a class="guide-link" data-testid="guide-link-ultra" href="https://ai.dev/connect" target="_blank" rel="noopener noreferrer">Third-Party Agent Direct ↗</a></td>
                   <td>✅ Available</td>
                   <td>—</td>
                   <td><strong>Bind Third-Party Agent</strong></td>
                 </tr>
                 <tr>
-                  <td><strong>API Key Credit Pool</strong></td>
+                  <td><a class="guide-link" data-testid="guide-link-api" href="https://developers.google.com/program/plans-and-pricing" target="_blank" rel="noopener noreferrer">API KEY Credits ↗</a></td>
                   <td>✅ Available ($40 or $100/mo)</td>
                   <td>✅ Available ($10/mo)</td>
                   <td><strong>Bind API KEY</strong></td>
@@ -1975,6 +2229,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
     }
   };
 
+  const REFRESH_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>`;
+
   function detectBrowserLang() {
     const manual = sessionStorage.getItem("agy_lang_manual");
     if (manual === "zh" || manual === "en") return manual;
@@ -1991,6 +2247,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   let agyUsage = null;
   let tpModelsState = null;
   let apiKeyStatus = { configured: false, maskedKey: "" };
+  let apiQuotaState = { loading: true, bound: false, hasQuota: null, invalidKey: false };
   let dirty = false;
   let statusKey = "";
   let openDrawerId = null;
@@ -2120,6 +2377,25 @@ HTML_PAGE = r"""<!DOCTYPE html>
     renderPools();
   }
 
+  async function refreshApiQuota(forceRefresh = false) {
+    apiQuotaState = { ...apiQuotaState, loading: true };
+    renderPools();
+    try {
+      const r = await fetch(`/api/api-key-quota?refresh=${forceRefresh ? "1" : "0"}`, { cache: "no-store" });
+      const d = await r.json();
+      apiQuotaState = {
+        loading: false,
+        bound: Boolean(d.bound),
+        hasQuota: d.hasQuota,
+        invalidKey: Boolean(d.invalidKey),
+        remainingText: d.remainingText || ""
+      };
+    } catch (_) {
+      apiQuotaState = { loading: false, bound: Boolean(apiKeyStatus.configured), hasQuota: null, invalidKey: false };
+    }
+    renderPools();
+  }
+
   function buildUltraDrawerHtml(L) {
     if (!tpModelsState) {
       return `<div>${L.loadingModels}</div>`;
@@ -2221,21 +2497,41 @@ HTML_PAGE = r"""<!DOCTYPE html>
       const isOpen = openDrawerId === item.id;
       const note = item.mode === "hold" ? `<span class="pool-note">${L.holdNote}</span>` : "";
 
-      let statusBadge = "";
+      let leftBadge = "";
       if (isAgy && agyUsage && agyUsage.available) {
-        statusBadge = `<span class="quota-badge" data-testid="agy-quota-badge">${L.agyAvail(agyUsage.fiveHourPct, agyUsage.weeklyPct)}</span>`;
+        leftBadge = `<span class="quota-badge" data-testid="agy-quota-badge">${L.agyAvail(agyUsage.fiveHourPct, agyUsage.weeklyPct)}</span>`;
       } else if (isUltra && tpModelsState) {
         if (tpModelsState.authenticated) {
-          statusBadge = `<span class="model-badge" data-testid="ultra-model-badge">${curMV.model} · ${curMV.effort}</span>`;
+          leftBadge = `<span class="model-badge" data-testid="ultra-model-badge">${curMV.model} · ${curMV.effort}</span>`;
         } else {
-          statusBadge = `<span class="warn-badge" data-testid="ultra-unauth-badge">${L.notloggedBadge}</span>`;
+          leftBadge = `<span class="warn-badge" data-testid="ultra-unauth-badge">${L.notloggedBadge}</span>`;
         }
-      } else if (isApi) {
-        if (apiKeyStatus && apiKeyStatus.configured) {
-          statusBadge = `<span class="ok-mini-badge" data-testid="api-key-badge">${L.keyBoundBadge}</span>`;
+      }
+
+      let apiRightQuotaHtml = "";
+      if (isApi) {
+        let qBadge = "";
+        if (apiQuotaState.loading) {
+          qBadge = `<span class="model-badge" data-testid="api-quota-status">${L.apiChecking}...</span>`;
+        } else if (!apiQuotaState.bound && !apiKeyStatus.configured) {
+          qBadge = `<span class="warn-badge" data-testid="api-quota-status">${L.apiNoKey}</span>`;
+        } else if (apiQuotaState.remainingText) {
+          qBadge = `<span class="ok-mini-badge" data-testid="api-quota-status">${apiQuotaState.remainingText}</span>`;
+        } else if (apiQuotaState.invalidKey) {
+          qBadge = `<span class="no-quota-badge" data-testid="api-quota-status">${L.apiInvalidKey}</span>`;
+        } else if (apiQuotaState.hasQuota === true) {
+          qBadge = `<span class="ok-mini-badge" data-testid="api-quota-status">${L.apiHasQuota}</span>`;
+        } else if (apiQuotaState.hasQuota === false) {
+          qBadge = `<span class="no-quota-badge" data-testid="api-quota-status">${L.apiNoQuota}</span>`;
         } else {
-          statusBadge = `<span class="warn-badge" data-testid="api-key-badge">${L.keyUnboundBadge}</span>`;
+          qBadge = `<span class="model-badge" data-testid="api-quota-status">—</span>`;
         }
+        apiRightQuotaHtml = `
+          <span class="api-quota-box">
+            ${qBadge}
+            <button type="button" class="refresh-icon-btn ${apiQuotaState.loading ? "spinning" : ""}" data-act="refresh-api-quota" data-testid="api-quota-refresh-btn" title="${L.apiRefreshTitle}" aria-label="${L.apiRefreshTitle}">${REFRESH_SVG}</button>
+          </span>
+        `;
       }
 
       let extraRight = "";
@@ -2256,12 +2552,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
           : L.keyPlaceholderEmpty;
         drawerHtml = `
           <div class="drawer ${isOpen ? "open" : ""}" data-testid="drawer-api_key">
-            <div class="key-bind-row">
+            <div class="key-bind-row" data-testid="key-bind-row">
               <input type="password" class="key-input" data-testid="api-key-input" placeholder="${ph}" autocomplete="off" />
               <button type="button" class="act-btn blue" data-testid="api-key-save-btn">${L.bindKeyBtn}</button>
             </div>
-            <p class="cap-hint">${L.capNotice}</p>
-            <div class="links-inline">
+            <div class="key-err" data-testid="api-key-error"></div>
+            <p class="cap-hint" data-testid="cap-hint">${L.capNotice}</p>
+            <div class="links-inline" data-testid="api-links-row">
               <a href="https://developers.google.com/program/my-benefits" target="_blank" rel="noopener noreferrer">${L.claimCredits}</a>
               <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener noreferrer">${L.getApiKey}</a>
               <a href="https://aistudio.google.com/spend" target="_blank" rel="noopener noreferrer">${L.setCap}</a>
@@ -2275,12 +2572,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <div class="pool-bar">
           <div class="pool-left">
             <span class="grip">⋮⋮</span>
-            <span class="rank ${item.mode === "on" ? "on" : ""}">${item.order || "–"}</span>
+            <span class="order-pill ${item.mode === "on" ? "on" : ""}" data-testid="order-pill-${idx}">${L.orderLabel(idx)}</span>
             <span class="pool-name">${L.pools[item.id]}</span>
-            ${statusBadge}
+            ${leftBadge}
             ${note}
           </div>
           <div class="pool-right">
+            ${apiRightQuotaHtml}
             ${extraRight}
             ${toggleHtml}
           </div>
@@ -2337,10 +2635,20 @@ HTML_PAGE = r"""<!DOCTYPE html>
       }
 
       if (isApi) {
+        const qRefBtn = div.querySelector('[data-act="refresh-api-quota"]');
+        if (qRefBtn) {
+          qRefBtn.addEventListener("click", e => {
+            e.stopPropagation();
+            refreshApiQuota(true);
+          });
+        }
         const inp = div.querySelector('[data-testid="api-key-input"]');
         const sBtn = div.querySelector('[data-testid="api-key-save-btn"]');
+        const errEl = div.querySelector('[data-testid="api-key-error"]');
         const submitKey = async () => {
           const val = (inp.value || "").trim();
+          errEl.classList.remove("show");
+          inp.classList.remove("invalid");
           if (!val) { inp.focus(); return; }
           sBtn.disabled = true;
           sBtn.textContent = L.bindingKey;
@@ -2353,13 +2661,28 @@ HTML_PAGE = r"""<!DOCTYPE html>
             const d = await r.json();
             if (d.ok) {
               apiKeyStatus = { configured: true, maskedKey: d.maskedKey };
+              if (d.policy) state = d.policy;
+              apiQuotaState = {
+                loading: false,
+                bound: true,
+                hasQuota: d.hasQuota,
+                invalidKey: false,
+                remainingText: ""
+              };
               inp.value = "";
               sBtn.classList.add("done");
               sBtn.textContent = L.keySaved;
               setTimeout(() => renderPools(), 900);
               return;
             }
-          } catch (_) {}
+            inp.classList.add("invalid");
+            errEl.textContent = d.error === "network_error" ? L.keyNetErr : L.keyInvalidErr;
+            errEl.classList.add("show");
+          } catch (_) {
+            inp.classList.add("invalid");
+            errEl.textContent = L.keyNetErr;
+            errEl.classList.add("show");
+          }
           sBtn.disabled = false;
           sBtn.textContent = L.bindKeyBtn;
         };
@@ -2535,10 +2858,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   document.getElementById("resetBtn").addEventListener("click", () => {
+    const hasBoundKey = Boolean((apiKeyStatus && apiKeyStatus.configured) || (apiQuotaState && apiQuotaState.bound));
     state.modelVariant = "gemini-4-neon#high";
     state.pools = [
       { id: "ultra_plan", enabled: true },
-      { id: "api_key", enabled: false },
+      { id: "api_key", enabled: hasBoundKey },
       { id: "agy_native", enabled: true, lockedOn: true }
     ];
     markDirty(true, "clickSaveHint");
@@ -2587,6 +2911,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
     loadThirdPartyModels(false);
     loadApiKeyStatus();
+    refreshApiQuota(false);
     fetch("/api/agy-usage", { cache: "no-store" })
       .then(r => r.json())
       .then(u => { agyUsage = u; renderPools(); })
@@ -2625,6 +2950,12 @@ class ConfigHandler(BaseHTTPRequestHandler):
             return
         if self.path.startswith("/api/api-key-status"):
             self._send_json(200, get_api_key_status())
+            return
+        if self.path.startswith("/api/api-key-quota"):
+            parsed_url = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(parsed_url.query)
+            force = (qs.get("refresh") or ["0"])[0] == "1"
+            self._send_json(200, probe_api_key_quota(force_refresh=force))
             return
         if self.path.startswith("/api/third-party-models"):
             parsed_url = urllib.parse.urlparse(self.path)
@@ -2709,6 +3040,7 @@ def main() -> int:
     port = pick_port(args.port)
     threading.Thread(target=get_agy_quota_remaining, daemon=True).start()
     threading.Thread(target=get_third_party_models_state, daemon=True).start()
+    threading.Thread(target=probe_api_key_quota, daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", port), ConfigHandler)
     url = f"http://127.0.0.1:{port}/"
     print(f"AGY_CONFIG_UI_READY={url}", flush=True)
