@@ -2033,6 +2033,19 @@ HTML_PAGE = r"""<!DOCTYPE html>
     font-family: inherit;
     font-variant-numeric: tabular-nums;
   }
+  .tok-unit {
+    font-size: 11.5px;
+    font-weight: 550;
+    color: var(--muted);
+    margin-left: 4px;
+    letter-spacing: 0;
+  }
+  .tok-unit-sm {
+    font-size: 11px;
+    font-weight: 520;
+    color: var(--muted);
+    margin-left: 3px;
+  }
   .stat-s {
     font-size: 11.5px;
     color: var(--muted);
@@ -3064,17 +3077,17 @@ HTML_PAGE = r"""<!DOCTYPE html>
     document.getElementById("kpiGrid").innerHTML = `
       <div class="stat-card" data-testid="kpi-grand-total">
         <div class="stat-k">${L.kpiTotal}</div>
-        <div class="stat-v" data-testid="kpi-grand-val">${fmt(ledger.grandTotalTokens)}</div>
+        <div class="stat-v" data-testid="kpi-grand-val">${fmt(ledger.grandTotalTokens)}<span class="tok-unit">tokens</span></div>
         <div class="stat-s">${ledger.grandTotalSessions} ${L.sessions}</div>
       </div>
       <div class="stat-card" data-testid="kpi-ultra-pool">
         <div class="stat-k" data-testid="kpi-agent-title">${L.kpiAgent}</div>
-        <div class="stat-v" style="color:var(--blue);">${fmt(u.totalTokens)}</div>
+        <div class="stat-v" style="color:var(--blue);">${fmt(u.totalTokens)}<span class="tok-unit">tokens</span></div>
         <div class="stat-s">$0.0</div>
       </div>
       <div class="stat-card" data-testid="kpi-api-pool">
         <div class="stat-k">${L.kpiApi}</div>
-        <div class="stat-v" style="color:var(--green);">${fmt(a.totalTokens)}</div>
+        <div class="stat-v" style="color:var(--green);">${fmt(a.totalTokens)}<span class="tok-unit">tokens</span></div>
         <div class="stat-s">${L.deducted} $${a.estimatedUsd.toFixed(1)}</div>
       </div>
     `;
@@ -3091,13 +3104,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <div class="u-bar">
           <strong>${ag.name}</strong>
           <div style="display:flex;align-items:center;gap:10px;">
-            <strong class="u-total" data-testid="agent-total-${ag.id}">${fmt(ag.totalTokens)}</strong>
+            <strong class="u-total" data-testid="agent-total-${ag.id}">${fmt(ag.totalTokens)}<span class="tok-unit-sm">tokens</span></strong>
             <button type="button" class="quiet-btn" data-testid="toggle-usage-detail-${ag.id}">${L.details} ${open ? "▴" : "▾"}</button>
           </div>
         </div>
         <div class="u-more ${open ? "open" : ""}" data-testid="usage-detail-${ag.id}">
-          <div>${L.detailUltra}：${fmt(up.totalTokens)}（${L.inTok} ${fmt(up.inputTokens)} · ${L.outTok} ${fmt(up.outputTokens + up.reasoningTokens)} · ${L.cacheTok} ${fmt(up.cacheReadTokens)}）</div>
-          <div>${L.detailApi}：${fmt(ap.totalTokens)}（${L.inTok} ${fmt(ap.inputTokens)} · ${L.outTok} ${fmt(ap.outputTokens + ap.reasoningTokens)} · ${L.cacheTok} ${fmt(ap.cacheReadTokens)}）</div>
+          <div>${L.detailUltra}：${fmt(up.totalTokens)}<span class="tok-unit-sm">tokens</span>（${L.inTok} ${fmt(up.inputTokens)} · ${L.outTok} ${fmt(up.outputTokens + up.reasoningTokens)} · ${L.cacheTok} ${fmt(up.cacheReadTokens)}）</div>
+          <div>${L.detailApi}：${fmt(ap.totalTokens)}<span class="tok-unit-sm">tokens</span>（${L.inTok} ${fmt(ap.inputTokens)} · ${L.outTok} ${fmt(ap.outputTokens + ap.reasoningTokens)} · ${L.cacheTok} ${fmt(ap.cacheReadTokens)}）</div>
         </div>
       `;
       item.querySelector(`[data-testid="toggle-usage-detail-${ag.id}"]`).addEventListener("click", () => {
@@ -3130,6 +3143,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
   async function loadTokens() {
     const r = await fetch("/api/tokens", { cache: "no-store" });
     ledger = await r.json();
+    const _qs = new URLSearchParams(window.location.search);
+    if (_qs.get("expand_usage") === "1" && ledger && ledger.usedAgents && ledger.usedAgents.length) {
+      openUsage[ledger.usedAgents[0].id] = true;
+    }
     renderTokens();
   }
 
