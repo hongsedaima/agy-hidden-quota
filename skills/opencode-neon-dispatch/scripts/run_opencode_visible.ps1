@@ -29,6 +29,8 @@
 
   [string]$BoardDirOverride = "",
 
+  [string]$PolicyFileOverride = "",
+
   [int]$SelfTestMockSleepMs = 0,
 
   [switch]$ResetCooldown
@@ -39,7 +41,7 @@ $ErrorActionPreference = "Stop"
 $OutputEncoding = [System.Text.Encoding]::UTF8
 
 if ($PSVersionTable.PSVersion.Major -lt 7) {
-  throw "必须使用 PowerShell 7 (pwsh) 调用 run_opencode_visible.ps1，禁止使用 PowerShell 5 (powershell.exe)。"
+  throw "必须使用 PowerShell 7 (pwsh) 调用 run_opencode_visible.ps1。"
 }
 
 $ResolvedRoot = (Resolve-Path -LiteralPath $ProjectRoot).Path
@@ -51,11 +53,11 @@ function Resolve-Pwsh7Path {
     $candidates = @($cmd.Source) + $candidates
   }
   foreach ($p in $candidates) {
-    if (-not [string]::IsNullOrWhiteSpace($p) -and (Test-Path $p)) {
+    if (-not [string]::IsNullOrWhiteSpace($p) -and (Test-Path -LiteralPath $p)) {
       return $p
     }
   }
-  throw "未找到 PowerShell 7 (pwsh.exe)，已阻断执行，禁止回退 PowerShell 5。"
+  throw "未找到 PowerShell 7 (pwsh.exe)。"
 }
 
 function ConvertTo-PlainBoardText {
@@ -73,7 +75,6 @@ function ConvertTo-PlainBoardText {
   return $clean.Trim()
 }
 
-# 1. 第 1 秒原子建立私有沙盒并迁入任务单，彻底消除同项目并发覆盖与 Windows 句柄抢锁
 $TempDir = Join-Path $ResolvedRoot "temp"
 if (-not (Test-Path -LiteralPath $TempDir)) {
   New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
@@ -113,7 +114,6 @@ $TechOutPath = Join-Path $RunSandboxDir "tech-stdout.log"
 $TechErrPath = Join-Path $RunSandboxDir "tech-stderr.log"
 $runnerBat = Join-Path $RunSandboxDir "run.cmd"
 
-# 2. 看板目录与跨进程命名互斥锁准备
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ViewerScript = Join-Path $ScriptDir "opencode_board_viewer.ps1"
 $BoardDir = if (-not [string]::IsNullOrWhiteSpace($BoardDirOverride)) {
@@ -121,20 +121,15 @@ $BoardDir = if (-not [string]::IsNullOrWhiteSpace($BoardDirOverride)) {
 } else {
   Join-Path $env:LOCALAPPDATA "opencode-visible-board"
 }
-if (-not (Test-Path -LiteralPath $BoardDir)) {
-  New-Item -ItemType Directory -Force -Path $BoardDir | Out-Null
-}
+New-Item -ItemType Directory -Force -Path $BoardDir | Out-Null
+
 $ActiveRunsDir = Join-Path $BoardDir "active-runs"
-if (-not (Test-Path -LiteralPath $ActiveRunsDir)) {
-  New-Item -ItemType Directory -Force -Path $ActiveRunsDir | Out-Null
-}
+New-Item -ItemType Directory -Force -Path $ActiveRunsDir | Out-Null
 $ActiveRunFile = Join-Path $ActiveRunsDir "$RunId.json"
 $CooldownFile = Join-Path $BoardDir "plan-quota-cooldown.json"
 $ApiCooldownFile = Join-Path $BoardDir "api-quota-cooldown.json"
-$OverviewLog = Join-Path $BoardDir "overview-quota.log"
-$OverviewPidFile = Join-Path $BoardDir "overview-viewer.pid"
+$AuthAlertCooldownFile = Join-Path $BoardDir "auth-alert-cooldown.json"
 
-# 按会话独立分标签页：优先读取 Antigravity 会话 ID，保证不同会话各自独立标签页、同会话多步复用同一标签页
 $RawSessionIdentity = if (-not [string]::IsNullOrWhiteSpace($SessionKey)) {
   $SessionKey.Trim()
 } elseif (-not [string]::IsNullOrWhiteSpace($env:ANTIGRAVITY_ROOT_CONVERSATION_ID)) {
@@ -170,12 +165,13 @@ $SessionTabTitle = if ([string]::IsNullOrWhiteSpace($CleanTag)) {
 }
 
 $SessionDir = Join-Path (Join-Path $BoardDir "sessions") $SessionHash
-if (-not (Test-Path -LiteralPath $SessionDir)) {
-  New-Item -ItemType Directory -Force -Path $SessionDir | Out-Null
-}
+$SessionActiveDir = Join-Path $SessionDir "active"
+New-Item -ItemType Directory -Force -Path $SessionActiveDir | Out-Null
+$SessionActiveRunFile = Join-Path $SessionActiveDir "$RunId.json"
 $BoardLog = Join-Path $SessionDir "board.log"
 $BoardPidFile = Join-Path $SessionDir "viewer.pid"
 $SeqFile = Join-Path $SessionDir "step-seq.txt"
+
 $BoardMutexName = if ([string]::IsNullOrWhiteSpace($BoardDirOverride)) {
   "Local\OpenCodeVisibleBoardMutex_v2"
 } else {
@@ -192,14 +188,10 @@ function Invoke-WithBoardMutex {
     } catch [System.Threading.AbandonedMutexException] {
       $acquired = $true
     }
-    if (-not $acquired) {
-      throw "获取 OpenCode 看板跨进程互斥锁超时。"
-    }
+    if (-not $acquired) { throw "获取看板互斥锁超时。" }
     return (& $Action)
   } finally {
-    if ($acquired) {
-      try { $mtx.ReleaseMutex() } catch {}
-    }
+    if ($acquired) { try { $mtx.ReleaseMutex() } catch {} }
     $mtx.Dispose()
   }
 }
@@ -213,6 +205,63 @@ function Write-Utf8Atomic {
   $tmpPath = "{0}.{1}.{2}.tmp" -f $TargetPath, $PID, ([guid]::NewGuid().ToString("N").Substring(0, 6))
   [System.IO.File]::WriteAllText($tmpPath, $Content, [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::Move($tmpPath, $TargetPath, $true)
+}
+
+function Start-JobSafeDetachedProcess {
+  param([string]$CommandLine, [int]$ShowWindow = 0)
+  try {
+    $si = New-CimInstance -ClassName Win32_ProcessStartup -Property @{ ShowWindow = [uint16]$ShowWindow } -ClientOnly
+    $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+      CommandLine               = $CommandLine
+      ProcessStartupInformation = $si
+    }
+    if ($res -and $res.ReturnValue -eq 0) { return $true }
+  } catch {}
+  return $false
+}
+
+function Show-ExplicitAuthExpiredAlert {
+  # 1 小时内去重弹窗一次，防止并发 5 个子任务同秒弹 5 个框，同时确保用户必定收到显性桌面通知
+  $shouldPop = Invoke-WithBoardMutex {
+    if (Test-Path -LiteralPath $AuthAlertCooldownFile) {
+      try {
+        $prev = (Get-Content -LiteralPath $AuthAlertCooldownFile -Raw -Encoding UTF8) | ConvertFrom-Json
+        if ($prev -and $prev.expiresAtUtc -and ([DateTime]$prev.expiresAtUtc).ToUniversalTime() -gt [DateTime]::UtcNow) {
+          return $false
+        }
+      } catch {}
+    }
+    $cdPayload = (@{ expiresAtUtc = (Get-Date).ToUniversalTime().AddMinutes(45).ToString("o") } | ConvertTo-Json -Compress)
+    Write-Utf8Atomic -TargetPath $AuthAlertCooldownFile -Content $cdPayload
+    return $true
+  }
+  if (-not $shouldPop -or -not [string]::IsNullOrWhiteSpace($BoardDirOverride)) { return }
+
+  $alertFile = Join-Path $BoardDir ("auth-alert-" + ([guid]::NewGuid().ToString("N").Substring(0, 8)) + ".json")
+  $bodyText = "OpenCode 里的 Google AI Ultra 套餐 7 天登录授权已到期（并非套餐没额度）！`r`n`r`n· 当前任务已 0 打断无缝切到下一顺位继续执行；`r`n· 请打开终端粘贴运行下面这行命令重新点一下浏览器确认，下一单即可恢复使用隐藏套餐额度：`r`n`r`nopencode auth login --standalone google-ai-plan"
+  Write-Utf8Atomic -TargetPath $alertFile -Content ((@{ title = "📌 OpenCode 7天登录到期提醒（请重登续期）"; body = $bodyText } | ConvertTo-Json -Compress))
+
+  $inlineCmd = @"
+`$ErrorActionPreference = 'SilentlyContinue'
+`$p = '$alertFile'
+if (Test-Path -LiteralPath `$p) {
+  `$d = (Get-Content -LiteralPath `$p -Raw -Encoding UTF8) | ConvertFrom-Json
+  Remove-Item -LiteralPath `$p -Force -ErrorAction SilentlyContinue
+  Add-Type -AssemblyName System.Windows.Forms
+  [System.Media.SystemSounds]::Asterisk.Play()
+  `$form = New-Object System.Windows.Forms.Form
+  `$form.TopMost = `$true
+  `$form.ShowInTaskbar = `$false
+  `$form.WindowState = 'Minimized'
+  `$form.Show()
+  `$form.Hide()
+  [void][System.Windows.Forms.MessageBox]::Show(`$form, [string]`$d.body, [string]`$d.title, [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)
+  `$form.Dispose()
+}
+"@
+  $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($inlineCmd))
+  $cmdLine = "`"$PwshExe`" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand $encoded"
+  [void](Start-JobSafeDetachedProcess -CommandLine $cmdLine -ShowWindow 0)
 }
 
 function Sync-AndCountActiveRuns {
@@ -230,9 +279,7 @@ function Sync-AndCountActiveRuns {
           }
         }
       } catch {}
-      if (-not $keep) {
-        Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
-      }
+      if (-not $keep) { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue }
     }
   }
   return [math]::Max(1, $aliveCount)
@@ -240,43 +287,30 @@ function Sync-AndCountActiveRuns {
 
 function Register-ActiveRun {
   return (Invoke-WithBoardMutex {
-    $payload = @{
+    $payload = (@{
       pid       = $PID
       runId     = $RunId
       badge     = $JobBadge
       root      = $ResolvedRoot
       startedAt = (Get-Date -Format "o")
-    } | ConvertTo-Json -Compress
+    } | ConvertTo-Json -Compress)
     Write-Utf8Atomic -TargetPath $ActiveRunFile -Content $payload
+    Write-Utf8Atomic -TargetPath $SessionActiveRunFile -Content $payload
     return (Sync-AndCountActiveRuns)
   })
 }
 
 function Get-ParallelHint {
   $cnt = Invoke-WithBoardMutex { return (Sync-AndCountActiveRuns) }
-  if ($cnt -gt 1) {
-    return (" · 当前 {0} 个任务并行" -f $cnt)
-  }
+  if ($cnt -gt 1) { return (" · 当前 {0} 个任务并行" -f $cnt) }
   return ""
 }
 
 function Unregister-ActiveRun {
   try {
     Invoke-WithBoardMutex {
-      if (Test-Path -LiteralPath $ActiveRunFile) {
-        Remove-Item -LiteralPath $ActiveRunFile -Force -ErrorAction SilentlyContinue
-      }
+      Remove-Item -LiteralPath $ActiveRunFile, $SessionActiveRunFile -Force -ErrorAction SilentlyContinue
     } | Out-Null
-  } catch {}
-}
-
-function Stop-LegacyPs5Viewer {
-  try {
-    $legacy = Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
-      Where-Object { $_.CommandLine -like "*opencode_board_viewer.ps1*" }
-    foreach ($p in $legacy) {
-      Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
-    }
   } catch {}
 }
 
@@ -288,55 +322,33 @@ function Test-BoardViewerPidAlive {
   $targetPid = [int]$rawPid
   $proc = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
   if (-not $proc -or $proc.ProcessName -ne "pwsh") { return $false }
-  try {
-    $cim = Get-CimInstance Win32_Process -Filter "ProcessId = $targetPid" -ErrorAction SilentlyContinue
-    if ($cim -and ($cim.CommandLine -like "*opencode_board_viewer.ps1*")) {
-      return $true
-    }
-  } catch {
-    return $true
-  }
-  return $false
-}
-
-function Start-SingleWindowViewerTab {
-  param([string]$TargetLog, [string]$TargetPidFile, [string]$Title, [string]$Subtitle)
-  if (-not (Test-Path -LiteralPath $TargetLog)) {
-    Write-Utf8Atomic -TargetPath $TargetLog -Content ""
-  }
-  if (Test-BoardViewerPidAlive -TargetPidFile $TargetPidFile) { return }
-  $wtCmd = Get-Command wt.exe -ErrorAction SilentlyContinue
-  $launched = $false
-  if ($wtCmd -and $wtCmd.Source -and (Test-Path -LiteralPath $wtCmd.Source)) {
-    try {
-      & $wtCmd.Source -w 0 new-tab --suppressApplicationTitle --title $Title $PwshExe -NoExit -NoProfile -ExecutionPolicy Bypass -File $ViewerScript -BoardLogPath $TargetLog -PidFilePath $TargetPidFile -TabTitle $Title -HeaderSubtitle $Subtitle | Out-Null
-      $launched = $true
-    } catch {}
-  }
-  if (-not $launched) {
-    try {
-      $si = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly
-      $si.ShowWindow = [uint16]4
-      $cmd = "`"$PwshExe`" -NoExit -NoProfile -ExecutionPolicy Bypass -File `"$ViewerScript`" -BoardLogPath `"$TargetLog`" -PidFilePath `"$TargetPidFile`" -TabTitle `"$Title`" -HeaderSubtitle `"$Subtitle`""
-      $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; ProcessStartupInformation = $si }
-      if ($res -and $res.ReturnValue -eq 0) { $launched = $true }
-    } catch {}
-  }
-  for ($i = 0; $i -lt 12; $i++) {
-    Start-Sleep -Milliseconds 250
-    if (Test-BoardViewerPidAlive -TargetPidFile $TargetPidFile) { break }
-  }
+  return $true
 }
 
 function Ensure-VisibleBoardWindow {
   if (-not [string]::IsNullOrWhiteSpace($BoardDirOverride)) { return }
   Invoke-WithBoardMutex {
-    Stop-LegacyPs5Viewer
-    if (-not (Test-Path -LiteralPath $OverviewLog)) {
-      Write-Utf8Atomic -TargetPath $OverviewLog -Content ("📌 这里集中显示 OpenCode 额度巡检与登录到期提醒；各开发会话均在同一窗口内拥有各自独立的专属标签页。`r`n`r`n")
+    if (-not (Test-BoardViewerPidAlive -TargetPidFile $BoardPidFile)) {
+      # 新一轮拉起本会话专属标签页时清空上一轮已归档旧文本，保持单标签清爽；不用 -NoExit，任务结束自动关标签，最后一个标签退出自动关闭整个专属窗口
+      Write-Utf8Atomic -TargetPath $BoardLog -Content ""
+      $subtitle = "本会话独立标签页 · 任务完成后自动关闭（最后一个标签完成时自动关闭窗口）"
+      $wtCmd = Get-Command wt.exe -ErrorAction SilentlyContinue
+      $launched = $false
+      if ($wtCmd -and $wtCmd.Source -and (Test-Path -LiteralPath $wtCmd.Source)) {
+        try {
+          & $wtCmd.Source -w agy-quota-board new-tab --suppressApplicationTitle --title $SessionTabTitle $PwshExe -NoProfile -ExecutionPolicy Bypass -File $ViewerScript -BoardLogPath $BoardLog -PidFilePath $BoardPidFile -ActiveRunsDir $SessionActiveDir -TabTitle $SessionTabTitle -HeaderSubtitle $subtitle | Out-Null
+          $launched = $true
+        } catch {}
+      }
+      if (-not $launched) {
+        $cmd = "`"$PwshExe`" -NoProfile -ExecutionPolicy Bypass -File `"$ViewerScript`" -BoardLogPath `"$BoardLog`" -PidFilePath `"$BoardPidFile`" -ActiveRunsDir `"$SessionActiveDir`" -TabTitle `"$SessionTabTitle`" -HeaderSubtitle `"$subtitle`""
+        $launched = Start-JobSafeDetachedProcess -CommandLine $cmd -ShowWindow 4
+      }
+      for ($i = 0; $i -lt 12; $i++) {
+        Start-Sleep -Milliseconds 200
+        if (Test-BoardViewerPidAlive -TargetPidFile $BoardPidFile) { break }
+      }
     }
-    Start-SingleWindowViewerTab -TargetLog $OverviewLog -TargetPidFile $OverviewPidFile -Title "📌 额度与巡检" -Subtitle "固定总览标签页（同时保持多标签以开启右上角 × 关闭二次确认保护）"
-    Start-SingleWindowViewerTab -TargetLog $BoardLog -TargetPidFile $BoardPidFile -Title $SessionTabTitle -Subtitle "本会话独立进度看板（与其他并发会话完全隔离） · 顺序 · 计划 · 结果"
   } | Out-Null
 }
 
@@ -364,12 +376,8 @@ function Test-LocalPortListening {
   $client = New-Object System.Net.Sockets.TcpClient
   try {
     $iar = $client.BeginConnect($HostName, $Port, $null, $null)
-    if ($iar.AsyncWaitHandle.WaitOne(350, $false) -and $client.Connected) {
-      return $true
-    }
-  } catch {} finally {
-    $client.Close()
-  }
+    if ($iar.AsyncWaitHandle.WaitOne(350, $false) -and $client.Connected) { return $true }
+  } catch {} finally { $client.Close() }
   return $false
 }
 
@@ -383,17 +391,13 @@ function Test-ProxyForGemini {
       return @{ Ok = $false; Reason = "trace_unreachable_or_reset" }
     }
     $loc = $Matches[1]
-    if ($blockedLocs -contains $loc) {
-      return @{ Ok = $false; Reason = "blocked_region_$loc" }
-    }
+    if ($blockedLocs -contains $loc) { return @{ Ok = $false; Reason = "blocked_region_$loc" } }
     $httpCode = (& curl.exe -sS -o NUL -w "%{http_code}" -m 5 -x $ProxyUrl "https://generativelanguage.googleapis.com/" 2>$null)
     if ($LASTEXITCODE -ne 0 -or ($httpCode -ne "404" -and $httpCode -ne "200")) {
       return @{ Ok = $false; Reason = "google_api_unreachable_http_$httpCode" }
     }
     return @{ Ok = $true; Loc = $loc }
-  } catch {
-    return @{ Ok = $false; Reason = "probe_exception" }
-  }
+  } catch { return @{ Ok = $false; Reason = "probe_exception" } }
 }
 
 $script:proxyWarning = ""
@@ -401,9 +405,7 @@ function Resolve-ActiveProxyUrl {
   $candidates = New-Object System.Collections.Generic.List[string]
   $addCand = {
     param([string]$Url)
-    if (-not [string]::IsNullOrWhiteSpace($Url) -and -not $candidates.Contains($Url)) {
-      $candidates.Add($Url)
-    }
+    if (-not [string]::IsNullOrWhiteSpace($Url) -and -not $candidates.Contains($Url)) { $candidates.Add($Url) }
   }
 
   try {
@@ -412,9 +414,7 @@ function Resolve-ActiveProxyUrl {
       $raw = $reg.ProxyServer.Trim()
       if ($raw -match '(?:https=|http=|^)(?:https?://)?([^;:/\s]+):(\d+)') {
         $h = $Matches[1]; $p = [int]$Matches[2]
-        if (Test-LocalPortListening -HostName $h -Port $p) {
-          & $addCand ("http://{0}:{1}" -f $h, $p)
-        }
+        if (Test-LocalPortListening -HostName $h -Port $p) { & $addCand ("http://{0}:{1}" -f $h, $p) }
       }
     }
   } catch {}
@@ -427,12 +427,9 @@ function Resolve-ActiveProxyUrl {
       $pids = $proxyProcs.Id
       $ports = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
         Where-Object { ($pids -contains $_.OwningProcess) -and $_.LocalPort -ge 1024 -and $_.LocalPort -le 30000 -and (@(9090, 9097, 14918) -notcontains $_.LocalPort) } |
-        Select-Object -ExpandProperty LocalPort -Unique |
-        Sort-Object
+        Select-Object -ExpandProperty LocalPort -Unique | Sort-Object
       foreach ($lp in $ports) {
-        if (Test-LocalPortListening -HostName "127.0.0.1" -Port $lp) {
-          & $addCand ("http://127.0.0.1:{0}" -f $lp)
-        }
+        if (Test-LocalPortListening -HostName "127.0.0.1" -Port $lp) { & $addCand ("http://127.0.0.1:{0}" -f $lp) }
       }
     }
   } catch {}
@@ -441,9 +438,7 @@ function Resolve-ActiveProxyUrl {
     if (-not [string]::IsNullOrWhiteSpace($envVal) -and $envVal -match '^(https?://)?([^:/\s]+):(\d+)') {
       $scheme = if ([string]::IsNullOrWhiteSpace($Matches[1])) { "http://" } else { $Matches[1] }
       $h = $Matches[2]; $p = [int]$Matches[3]
-      if (Test-LocalPortListening -HostName $h -Port $p) {
-        & $addCand ("{0}{1}:{2}" -f $scheme, $h, $p)
-      }
+      if (Test-LocalPortListening -HostName $h -Port $p) { & $addCand ("{0}{1}:{2}" -f $scheme, $h, $p) }
     }
   }
 
@@ -463,11 +458,11 @@ function Resolve-ActiveProxyUrl {
 function Get-Rolling30dGoogleApiUsd {
   $rawJson = & cmd.exe /c "opencode stats --days 30 --models --cost --json --standalone < NUL" 2>$null
   if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($rawJson)) {
-    throw "FAIL_CLOSED: 无法读取 opencode stats 30天消费统计，已阻断付费 API 调用以保护赠金与预存余额。"
+    throw "FAIL_CLOSED: 无法读取 opencode stats 30天消费统计。"
   }
   $parsed = $rawJson | ConvertFrom-Json
   if ($null -eq $parsed -or $null -eq $parsed.models) {
-    throw "FAIL_CLOSED: opencode stats JSON 结构异常，已阻断付费 API 调用。"
+    throw "FAIL_CLOSED: opencode stats JSON 结构异常。"
   }
   $sum = 0.0
   foreach ($entry in $parsed.models) {
@@ -481,9 +476,7 @@ function Get-Rolling30dGoogleApiUsd {
 function Assert-WithinApiSpendCap {
   param([double]$CapUsd)
   $spent = Get-Rolling30dGoogleApiUsd
-  if ($spent -ge $CapUsd) {
-    return @{ Allowed = $false; SpentUsd = $spent }
-  }
+  if ($spent -ge $CapUsd) { return @{ Allowed = $false; SpentUsd = $spent } }
   return @{ Allowed = $true; SpentUsd = $spent }
 }
 
@@ -496,9 +489,7 @@ function Read-FileSharedText {
       $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8)
       try { return $sr.ReadToEnd() } finally { $sr.Dispose() }
     } finally { $fs.Dispose() }
-  } catch {
-    return ""
-  }
+  } catch { return "" }
 }
 
 function Restore-BriefForFallback {
@@ -516,15 +507,67 @@ try {
   $PwshExe = Resolve-Pwsh7Path
   if ($ResetCooldown) {
     Invoke-WithBoardMutex {
-      Remove-Item -LiteralPath $CooldownFile, $ApiCooldownFile -Force -ErrorAction SilentlyContinue
+      Remove-Item -LiteralPath $CooldownFile, $ApiCooldownFile, $AuthAlertCooldownFile -Force -ErrorAction SilentlyContinue
     } | Out-Null
   }
 
-  Ensure-VisibleBoardWindow
+  $notices = @()
+  $lastCheckedUsd = $null
+  $todayStr = (Get-Date).ToString("yyyy-MM-dd")
+
+  # 先读取可视化配置台保存的单源顺位 (~/.config/agy-hidden-quota/routing-policy.json)
+  # 若用户已把 AGY 自有额度拖到第 1 顺位，直接 <0.1s 交回 AGY，连终端标签页都无需多余弹出
+  $PolicyPath = if (-not [string]::IsNullOrWhiteSpace($PolicyFileOverride)) {
+    $PolicyFileOverride
+  } else {
+    Join-Path $HOME ".config\agy-hidden-quota\routing-policy.json"
+  }
+
+  $BaseVariant = if ($Model -match '^[^/]+/(.+)$') { $Matches[1] } else { "gemini-4-neon#high" }
+  $OrderedExternalModels = New-Object System.Collections.Generic.List[string]
+
+  if (-not $PSBoundParameters.ContainsKey("Model") -and (Test-Path -LiteralPath $PolicyPath)) {
+    try {
+      $pol = (Get-Content -LiteralPath $PolicyPath -Raw -Encoding UTF8) | ConvertFrom-Json
+      if ($pol -and -not [string]::IsNullOrWhiteSpace($pol.modelVariant)) {
+        $BaseVariant = ([string]$pol.modelVariant).Trim()
+      }
+      if ($pol -and $pol.pools) {
+        foreach ($p in $pol.pools) {
+          $pidName = ([string]$p.id).Trim()
+          if ($pidName -eq "agy_native") { break }
+          if ([bool]$p.enabled) {
+            if ($pidName -eq "ultra_plan") {
+              $OrderedExternalModels.Add("google-ai-plan/$BaseVariant")
+            } elseif ($pidName -eq "api_key") {
+              $OrderedExternalModels.Add("google/$BaseVariant")
+            }
+          }
+        }
+      }
+      $notices += ("[POLICY_LOADED={0} (external_before_agy={1})]" -f $PolicyPath, ($OrderedExternalModels -join " -> "))
+    } catch {
+      $OrderedExternalModels.Add($Model)
+    }
+  } else {
+    $OrderedExternalModels.Add($Model)
+    if ($EnableApiFallback -and $Model.StartsWith("google-ai-plan/")) {
+      $fallbackM = if (-not [string]::IsNullOrWhiteSpace($ApiFallbackModel)) { $ApiFallbackModel } else { "google/" + $Model.Substring("google-ai-plan/".Length) }
+      $OrderedExternalModels.Add($fallbackM)
+    }
+  }
+
+  if ($OrderedExternalModels.Count -eq 0) {
+    Restore-BriefForFallback
+    foreach ($n in $notices) { Write-Output $n }
+    Write-Output ("[RUN_ID={0}] [API_QUOTA_EXHAUSTED_FALLBACK_TO_AGY] [POLICY_AGY_FIRST_OR_EXTERNAL_OFF] Routing policy places AGY native quota ahead of all enabled external pools. ACTION REQUIRED: Immediately execute this task using Antigravity's own plan (Model: 'inherit' or primary session) WITHOUT asking the user." -f $RunId)
+    exit 42
+  }
+
   $initialParallel = Register-ActiveRun
+  Ensure-VisibleBoardWindow
   $initialParallelHint = if ($initialParallel -gt 1) { " · 当前 $initialParallel 个任务并行" } else { "" }
 
-  $todayStr = (Get-Date).ToString("yyyy-MM-dd")
   if ([string]::IsNullOrWhiteSpace($OrderLabel)) {
     $seqNum = Invoke-WithBoardMutex {
       $nextSeq = 1
@@ -555,25 +598,14 @@ try {
       $idx++
     }
   }
-  if ($stepItems.Count -eq 0) {
-    $stepItems += "  1. 按计划完成处理并执行完整性校验"
-  }
+  if ($stepItems.Count -eq 0) { $stepItems += "  1. 按计划完成处理并执行完整性校验" }
 
   $startTs = Get-Date
-  $headerLines = @(
+  Add-BoardLine -Lines (@(
     "────────────────────────────────────────────────────────────────────",
     ("【顺序】 {0} {1}（{2} 启动{3}） · {4}" -f $JobBadge, $safeOrder, $startTs.ToString("HH:mm"), $initialParallelHint, $safeStage),
     "【计划】"
-  ) + $stepItems
-  Add-BoardLine -Lines $headerLines
-
-  $activeModel = $Model
-  $notices = @()
-
-  $mappedApiModel = $ApiFallbackModel
-  if ($EnableApiFallback -and $activeModel.StartsWith("google-ai-plan/") -and [string]::IsNullOrWhiteSpace($mappedApiModel)) {
-    $mappedApiModel = "google/" + $activeModel.Substring("google-ai-plan/".Length)
-  }
+  ) + $stepItems)
 
   function Save-ApiQuotaCooldown {
     param([string]$Reason)
@@ -595,11 +627,8 @@ try {
         }
         return $null
       }
-      if ($cd -and $cd.expiresAtUtc) {
-        $expUtc = ([DateTime]$cd.expiresAtUtc).ToUniversalTime()
-        if ($expUtc -gt [DateTime]::UtcNow) {
-          return $cd
-        }
+      if ($cd -and $cd.expiresAtUtc -and ([DateTime]$cd.expiresAtUtc).ToUniversalTime() -gt [DateTime]::UtcNow) {
+        return $cd
       }
     } catch {}
     return $null
@@ -608,54 +637,15 @@ try {
   function Exit-ToAgyFallback {
     param([string]$ReasonTag, [string]$DetailMsg, [string]$PlainBoardReason = "")
     Restore-BriefForFallback
-    Ensure-VisibleBoardWindow
     $boardLine = if (-not [string]::IsNullOrWhiteSpace($PlainBoardReason)) {
       ("【结果】 🔄 {0} {1}" -f $JobBadge, $PlainBoardReason)
     } else {
       ("【结果】 🔄 {0} 外部套餐额度暂不可用，已免询问自动切回主客户端当前所选模型继续完成。" -f $JobBadge)
     }
-    Add-BoardLine -Lines @(
-      $boardLine,
-      ""
-    )
+    Add-BoardLine -Lines @($boardLine, "")
     foreach ($n in $notices) { Write-Output $n }
     Write-Output ("[RUN_ID={0}] [API_QUOTA_EXHAUSTED_FALLBACK_TO_AGY] [{1}] {2} ACTION REQUIRED: Immediately execute this task using Antigravity's own plan with the currently selected model (Model: 'inherit' for invoke_subagent, or direct primary session execution) WITHOUT asking the user." -f $RunId, $ReasonTag, $DetailMsg)
     exit 42
-  }
-
-  if ($SelfTestMockSleepMs -le 0 -and $activeModel.StartsWith("google-ai-plan/") -and (Test-Path -LiteralPath $CooldownFile)) {
-    try {
-      $cd = Invoke-WithBoardMutex {
-        if (Test-Path -LiteralPath $CooldownFile) {
-          return ((Get-Content -LiteralPath $CooldownFile -Raw -Encoding UTF8) | ConvertFrom-Json)
-        }
-        return $null
-      }
-      if ($cd -and $cd.exhaustedDate -eq $todayStr) {
-        if (-not [string]::IsNullOrWhiteSpace($mappedApiModel)) {
-          $activeModel = $mappedApiModel
-          $notices += "[PLAN_COOLDOWN_SKIP=$todayStr -> $activeModel]"
-        } else {
-          Exit-ToAgyFallback -ReasonTag "PLAN_COOLDOWN_ACTIVE_API_PAUSED" -DetailMsg "Cached Google AI Ultra Plan exhaustion for $todayStr (API fallback paused while GCP promotional credits are $0)." -PlainBoardReason "直连套餐今日额度已用尽（API 赠金为 0 已暂停回退保护预存余额），已免询问自动切回主客户端当前所选模型继续完成。"
-        }
-      }
-    } catch {}
-  }
-
-  if ($SelfTestMockSleepMs -le 0 -and $activeModel.StartsWith("google/")) {
-    $apiCd = Test-ApiQuotaCooldownActive
-    if ($null -ne $apiCd) {
-      Exit-ToAgyFallback -ReasonTag "API_COOLDOWN_ACTIVE" -DetailMsg ("Cached Gemini API Key quota exhaustion active until {0} UTC ({1})." -f $apiCd.expiresAtUtc, $apiCd.reason)
-    }
-  }
-
-  $lastCheckedUsd = $null
-  if ($SelfTestMockSleepMs -le 0 -and $Rolling30dUsdCap -gt 0 -and $activeModel.StartsWith("google/")) {
-    $guard = Assert-WithinApiSpendCap -CapUsd $Rolling30dUsdCap
-    $lastCheckedUsd = $guard.SpentUsd
-    if (-not $guard.Allowed) {
-      Exit-ToAgyFallback -ReasonTag "LOCAL_SPEND_CAP_REACHED" -DetailMsg ("Rolling 30-day Google API spend ({0} USD) reached configured cap ({1} USD)." -f $guard.SpentUsd, $Rolling30dUsdCap)
-    }
   }
 
   $ActiveProxy = if ($SelfTestMockSleepMs -gt 0) { "" } else { Resolve-ActiveProxyUrl }
@@ -665,12 +655,8 @@ try {
     $env:http_proxy = $ActiveProxy
     $env:https_proxy = $ActiveProxy
   }
-  if (-not [string]::IsNullOrWhiteSpace($script:proxyWarning)) {
-    $notices += $script:proxyWarning.Trim()
-  }
-  if (-not [string]::IsNullOrWhiteSpace($ActiveProxy)) {
-    $notices += "[PROXY_USED=$ActiveProxy]"
-  }
+  if (-not [string]::IsNullOrWhiteSpace($script:proxyWarning)) { $notices += $script:proxyWarning.Trim() }
+  if (-not [string]::IsNullOrWhiteSpace($ActiveProxy)) { $notices += "[PROXY_USED=$ActiveProxy]" }
 
   $promptMsg = "Read $RunSandboxRelSlash/brief.md in the current directory and complete every task and verification specified in it. Edit and save files incrementally as you go rather than reading dozens of files upfront before writing edits. IMPORTANT: Before exiting, write 1 to 2 ultra-concise plain Simplified Chinese sentences (at most 80 Chinese characters) into $RunSandboxRelSlash/plain-result.txt stating ONLY the final functional or audit outcome in everyday words — STRICTLY NO file paths, NO file names, NO function/variable/table names, NO CLI commands/flags, NO commit hashes, and NO technical jargon. Output detailed technical logs to stdout only."
 
@@ -686,7 +672,7 @@ try {
     } else { "" }
 
     if ($SelfTestMockSleepMs -gt 0) {
-      $batContent = "@echo off`r`nchcp 65001 > NUL`r`n`"$PwshExe`" -NoProfile -Command `"Start-Sleep -Milliseconds $SelfTestMockSleepMs; `$first=(Get-Content -LiteralPath '$RunSandboxRel\brief.md' -TotalCount 1 -Encoding UTF8); Set-Content -LiteralPath '$RunSandboxRel\plain-result.txt' -Value ('并发压测通过：' + `$first) -Encoding UTF8; Write-Output ('MOCK_OK:' + `$first + '|SANDBOX=' + '$RunSandboxRel')`" < NUL > `"$RunSandboxRel\tech-stdout.log`" 2> `"$RunSandboxRel\tech-stderr.log`"`r`nexit /b %ERRORLEVEL%`r`n"
+      $batContent = "@echo off`r`nchcp 65001 > NUL`r`n`"$PwshExe`" -NoProfile -Command `"Start-Sleep -Milliseconds $SelfTestMockSleepMs; `$first=(Get-Content -LiteralPath '$RunSandboxRel\brief.md' -TotalCount 1 -Encoding UTF8); Set-Content -LiteralPath '$RunSandboxRel\plain-result.txt' -Value ('并发压测通过：' + `$first) -Encoding UTF8; Write-Output ('MOCK_OK:' + `$first + '|MODEL=$TargetModel|SANDBOX=' + '$RunSandboxRel')`" < NUL > `"$RunSandboxRel\tech-stdout.log`" 2> `"$RunSandboxRel\tech-stderr.log`"`r`nexit /b %ERRORLEVEL%`r`n"
     } else {
       $batContent = "@echo off`r`nchcp 65001 > NUL`r`n$proxyLines`r`nopencode run --standalone --auto --archived --model $TargetModel `"$promptMsg`" < NUL > `"$RunSandboxRel\tech-stdout.log`" 2> `"$RunSandboxRel\tech-stderr.log`"`r`nexit /b %ERRORLEVEL%`r`n"
     }
@@ -735,96 +721,130 @@ try {
     return ("$o`n$e")
   }
 
-  $exitCode = Invoke-OpenCodeOnce -TargetModel $activeModel
+  $activeModel = $OrderedExternalModels[0]
+  $exitCode = 1
+  $lastFallbackReasonTag = "EXTERNAL_POOLS_EXHAUSTED"
+  $lastFallbackDetail = "All enabled external pools positioned ahead of AGY native quota are exhausted or unavailable."
+  $lastBoardReason = "排在主客户端前面的外部额度池均暂不可用，已免询问自动切回主客户端当前所选模型继续完成。"
+  $hitNonQuotaStop = $false
 
-  if ($SelfTestMockSleepMs -le 0 -and $activeModel.StartsWith("google-ai-plan/")) {
-    if ($exitCode -eq 0) {
-      Invoke-WithBoardMutex {
-        Remove-Item -LiteralPath $CooldownFile -Force -ErrorAction SilentlyContinue
-      } | Out-Null
-    } else {
+  foreach ($candidateModel in $OrderedExternalModels) {
+    $activeModel = $candidateModel
+
+    if ($SelfTestMockSleepMs -le 0 -and $candidateModel.StartsWith("google-ai-plan/")) {
+      if (Test-Path -LiteralPath $CooldownFile) {
+        try {
+          $cd = Invoke-WithBoardMutex {
+            if (Test-Path -LiteralPath $CooldownFile) {
+              return ((Get-Content -LiteralPath $CooldownFile -Raw -Encoding UTF8) | ConvertFrom-Json)
+            }
+            return $null
+          }
+          if ($cd -and $cd.exhaustedDate -eq $todayStr) {
+            $notices += "[PLAN_COOLDOWN_SKIP=$todayStr ($candidateModel)]"
+            $lastFallbackReasonTag = "PLAN_COOLDOWN_ACTIVE"
+            $lastBoardReason = "Ultra 直连套餐今日额度已用尽，已自动切至下一顺位继续完成。"
+            continue
+          }
+        } catch {}
+      }
+
+      $exitCode = Invoke-OpenCodeOnce -TargetModel $candidateModel
+      if ($exitCode -eq 0) {
+        Invoke-WithBoardMutex { Remove-Item -LiteralPath $CooldownFile, $AuthAlertCooldownFile -Force -ErrorAction SilentlyContinue } | Out-Null
+        break
+      }
+      if ($script:timedOut) { $hitNonQuotaStop = $true; break }
+
       $combined = Get-CombinedTechOutput
       $isPlanQuota = $combined -match "reached your monthly Google AI Ultra allowance|provider\.quota"
       $isPlanAuth = $combined -match "invalid_grant|invalid_dpop_proof|unauthenticated|Asked to reconnect|sign-in expired"
       $isPlanUnavailable = $isPlanQuota -or $isPlanAuth -or ($combined -match "RESOURCE_EXHAUSTED|\b402\b|\b429\b|\b401\b|\b403\b")
       if ($isPlanUnavailable) {
-        if ([string]::IsNullOrWhiteSpace($mappedApiModel)) {
-          if ($isPlanQuota) {
-            $cdJson = (@{ exhaustedDate = $todayStr; updatedAt = (Get-Date -Format "o") } | ConvertTo-Json)
-            Invoke-WithBoardMutex { Write-Utf8Atomic -TargetPath $CooldownFile -Content $cdJson } | Out-Null
-            Exit-ToAgyFallback -ReasonTag "PLAN_QUOTA_EXHAUSTED_API_PAUSED" -DetailMsg "Google AI Ultra Plan quota exhausted (API fallback paused to protect $1.66 Prepay balance while GCP credits are $0)." -PlainBoardReason "Ultra 直连套餐额度已用尽（API 赠金已花完，跳过预存余额保护），已免询问自动切回主客户端当前所选模型继续完成。"
-          } elseif ($isPlanAuth) {
-            $notices += "[NOTICE_PLAN_AUTH_EXPIRED] Google AI Ultra plan 7-day OAuth needs renewal via 'opencode auth login --standalone google-ai-plan'."
-            Exit-ToAgyFallback -ReasonTag "PLAN_AUTH_EXPIRED_API_PAUSED" -DetailMsg "Google AI Ultra Plan 7-day OAuth sign-in expired (API fallback paused while GCP credits are $0)." -PlainBoardReason "Ultra 直连套餐 7 天登录已到期（需重登续期），已免询问自动切回主客户端当前所选模型继续完成。"
-          } else {
-            Exit-ToAgyFallback -ReasonTag "PLAN_UNAVAILABLE_API_PAUSED" -DetailMsg "Google AI Ultra Plan temporarily unavailable (API fallback paused while GCP credits are $0)." -PlainBoardReason "Ultra 直连套餐暂不可用，已免询问自动切回主客户端当前所选模型继续完成。"
-          }
-        }
         if ($isPlanQuota) {
           $cdJson = (@{ exhaustedDate = $todayStr; updatedAt = (Get-Date -Format "o") } | ConvertTo-Json)
           Invoke-WithBoardMutex { Write-Utf8Atomic -TargetPath $CooldownFile -Content $cdJson } | Out-Null
-          $notices += "[PLAN_QUOTA_EXHAUSTED_FALLBACK=$activeModel -> $mappedApiModel (cached for $todayStr)]"
+          $notices += "[PLAN_QUOTA_EXHAUSTED=$candidateModel]"
+          $lastFallbackReasonTag = "PLAN_QUOTA_EXHAUSTED"
+          $lastBoardReason = "Ultra 直连套餐额度已用尽，已自动交接下一顺位继续完成。"
         } elseif ($isPlanAuth) {
-          $notices += "[NOTICE_PLAN_AUTH_EXPIRED] Google AI Ultra plan 7-day OAuth needs renewal via 'opencode auth login --standalone google-ai-plan'; switched to $mappedApiModel for this run."
+          Show-ExplicitAuthExpiredAlert
+          $notices += "[NOTICE_PLAN_AUTH_EXPIRED] [ACTION_REQUIRED_TELL_USER_RELOGIN] IMPORTANT: Google AI Ultra plan 7-day OAuth sign-in expired! A desktop alert was shown; you MUST also explicitly remind the user with 📌 in your reply to run 'opencode auth login --standalone google-ai-plan' to re-login!"
+          $lastFallbackReasonTag = "PLAN_AUTH_EXPIRED"
+          $lastBoardReason = "📌 Ultra 直连套餐 7 天登录已到期（已弹桌面提醒重登），本单先无缝切至下一顺位继续完成。"
         } else {
-          $notices += "[PLAN_UNAVAILABLE_FALLBACK=$activeModel -> $mappedApiModel]"
+          $notices += "[PLAN_UNAVAILABLE=$candidateModel]"
+          $lastFallbackReasonTag = "PLAN_UNAVAILABLE"
         }
-
-        $apiCd = Test-ApiQuotaCooldownActive
-        if ($null -ne $apiCd) {
-          Exit-ToAgyFallback -ReasonTag "API_COOLDOWN_ACTIVE" -DetailMsg ("Cached Gemini API Key quota exhaustion active until {0} UTC ({1})." -f $apiCd.expiresAtUtc, $apiCd.reason)
-        }
-        if ($Rolling30dUsdCap -gt 0) {
-          $guard = Assert-WithinApiSpendCap -CapUsd $Rolling30dUsdCap
-          $lastCheckedUsd = $guard.SpentUsd
-          if (-not $guard.Allowed) {
-            Exit-ToAgyFallback -ReasonTag "LOCAL_SPEND_CAP_REACHED" -DetailMsg ("Rolling 30-day Google API spend ({0} USD) reached configured cap ({1} USD)." -f $guard.SpentUsd, $Rolling30dUsdCap)
-          }
-        }
-        $activeModel = $mappedApiModel
-        $exitCode = Invoke-OpenCodeOnce -TargetModel $activeModel
+        continue
       }
+      $hitNonQuotaStop = $true
+      break
     }
-  }
 
-  if ($SelfTestMockSleepMs -le 0 -and $activeModel.StartsWith("google/")) {
-    if ($exitCode -eq 0) {
-      Invoke-WithBoardMutex {
-        Remove-Item -LiteralPath $ApiCooldownFile -Force -ErrorAction SilentlyContinue
-      } | Out-Null
-    } else {
+    if ($SelfTestMockSleepMs -le 0 -and $candidateModel.StartsWith("google/")) {
+      $apiCd = Test-ApiQuotaCooldownActive
+      if ($null -ne $apiCd) {
+        $notices += ("[API_COOLDOWN_SKIP={0} until {1}]" -f $candidateModel, $apiCd.expiresAtUtc)
+        $lastFallbackReasonTag = "API_COOLDOWN_ACTIVE"
+        $lastBoardReason = "API Key 通道仍在限额冷却期内，已自动交接下一顺位继续完成。"
+        continue
+      }
+      if ($Rolling30dUsdCap -gt 0) {
+        $guard = Assert-WithinApiSpendCap -CapUsd $Rolling30dUsdCap
+        $lastCheckedUsd = $guard.SpentUsd
+        if (-not $guard.Allowed) {
+          $notices += "[LOCAL_SPEND_CAP_SKIP=$candidateModel]"
+          $lastFallbackReasonTag = "LOCAL_SPEND_CAP_REACHED"
+          continue
+        }
+      }
+
+      $exitCode = Invoke-OpenCodeOnce -TargetModel $candidateModel
+      if ($exitCode -eq 0) {
+        Invoke-WithBoardMutex { Remove-Item -LiteralPath $ApiCooldownFile -Force -ErrorAction SilentlyContinue } | Out-Null
+        break
+      }
+      if ($script:timedOut) { $hitNonQuotaStop = $true; break }
+
       $combinedApi = Get-CombinedTechOutput
       $isHardApiQuota = $combinedApi -match "exceeded its monthly spending cap|temporarily rate-limited to prevent exceeding its monthly spending cap|monthly spending cap|project spend cap|exceeded your current quota|provider\.quota|\b402\b|Payment Required|credit balance|insufficient.*credit|billing.*quota|billing.*disabled"
       if ($isHardApiQuota) {
         Save-ApiQuotaCooldown -Reason "api_hard_quota_or_spend_cap"
-        Exit-ToAgyFallback -ReasonTag "API_HARD_QUOTA_OR_SPEND_CAP" -DetailMsg "Gemini API Key hit monthly spending cap or credit/quota exhaustion."
+        $notices += "[API_HARD_QUOTA=$candidateModel]"
+        $lastFallbackReasonTag = "API_HARD_QUOTA_OR_SPEND_CAP"
+        $lastBoardReason = "API Key 通道已触达月度上限或赠金耗尽，已自动交接下一顺位继续完成。"
+        continue
       }
 
       $isTransientRateLimit = $combinedApi -match "RESOURCE_EXHAUSTED|\b429\b|Too Many Requests|rate limit"
       if ($isTransientRateLimit) {
-        if ($Rolling30dUsdCap -gt 0) {
-          $guard = Assert-WithinApiSpendCap -CapUsd $Rolling30dUsdCap
-          $lastCheckedUsd = $guard.SpentUsd
-          if (-not $guard.Allowed) {
-            Exit-ToAgyFallback -ReasonTag "LOCAL_SPEND_CAP_REACHED" -DetailMsg ("Rolling 30-day Google API spend ({0} USD) reached configured cap ({1} USD)." -f $guard.SpentUsd, $Rolling30dUsdCap)
-          }
-        }
         Start-Sleep -Seconds 5
-        $notices += "[API_TRANSIENT_429_RETRY=$activeModel]"
-        $exitCode = Invoke-OpenCodeOnce -TargetModel $activeModel
+        $notices += "[API_TRANSIENT_429_RETRY=$candidateModel]"
+        $exitCode = Invoke-OpenCodeOnce -TargetModel $candidateModel
         if ($exitCode -eq 0) {
-          Invoke-WithBoardMutex {
-            Remove-Item -LiteralPath $ApiCooldownFile -Force -ErrorAction SilentlyContinue
-          } | Out-Null
-        } else {
-          $combinedRetry = Get-CombinedTechOutput
-          if ($combinedRetry -match "RESOURCE_EXHAUSTED|\b429\b|Too Many Requests|rate limit|quota|spending cap|\b402\b") {
-            Save-ApiQuotaCooldown -Reason "api_persistent_429_exhausted"
-            Exit-ToAgyFallback -ReasonTag "API_PERSISTENT_429_EXHAUSTED" -DetailMsg "Gemini API Key remained quota-exhausted (429/RESOURCE_EXHAUSTED) after retry."
-          }
+          Invoke-WithBoardMutex { Remove-Item -LiteralPath $ApiCooldownFile -Force -ErrorAction SilentlyContinue } | Out-Null
+          break
+        }
+        $combinedRetry = Get-CombinedTechOutput
+        if ($combinedRetry -match "RESOURCE_EXHAUSTED|\b429\b|Too Many Requests|rate limit|quota|spending cap|\b402\b") {
+          Save-ApiQuotaCooldown -Reason "api_persistent_429_exhausted"
+          $lastFallbackReasonTag = "API_PERSISTENT_429_EXHAUSTED"
+          continue
         }
       }
+      $hitNonQuotaStop = $true
+      break
     }
+
+    $exitCode = Invoke-OpenCodeOnce -TargetModel $candidateModel
+    if ($exitCode -eq 0) { break }
+    $hitNonQuotaStop = $true
+    break
+  }
+
+  if ($exitCode -ne 0 -and (-not $hitNonQuotaStop)) {
+    Exit-ToAgyFallback -ReasonTag $lastFallbackReasonTag -DetailMsg $lastFallbackDetail -PlainBoardReason $lastBoardReason
   }
 
   $totalSec = [int][math]::Max(1, ((Get-Date) - $startTs).TotalSeconds)
@@ -838,11 +858,8 @@ try {
     $plainSummary = ConvertTo-PlainBoardText ($rawPlain -replace '[\r\n]+', ' ')
   }
 
-  Ensure-VisibleBoardWindow
   if ($exitCode -eq 0) {
-    if ([string]::IsNullOrWhiteSpace($plainSummary)) {
-      $plainSummary = "本次计划全部完成，校验通过。"
-    }
+    if ([string]::IsNullOrWhiteSpace($plainSummary)) { $plainSummary = "本次计划全部完成，校验通过。" }
     Add-BoardLine -Lines @(
       ("【结果】 ✅ {0} 已完成（用时 {1}）：{2}" -f $JobBadge, $durText, $plainSummary),
       ""

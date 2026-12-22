@@ -30,6 +30,16 @@ FULL_MODEL="${PROVIDER}/gemini-4-neon#high"
 mkdir -p "${TARGET_SKILL_DIR}/scripts" "${OPENCODE_CFG_DIR}" "${GEMINI_DIR}"
 cp -f "${REPO_ROOT}/skills/opencode-neon-dispatch/SKILL.md" "${TARGET_SKILL_DIR}/SKILL.md"
 cp -f "${REPO_ROOT}/skills/opencode-neon-dispatch/scripts/"*.ps1 "${TARGET_SKILL_DIR}/scripts/"
+if [[ -f "${REPO_ROOT}/skills/opencode-neon-dispatch/scripts/run_opencode_macos.sh" ]]; then
+  cp -f "${REPO_ROOT}/skills/opencode-neon-dispatch/scripts/run_opencode_macos.sh" "${TARGET_SKILL_DIR}/scripts/run_opencode_macos.sh"
+  chmod +x "${TARGET_SKILL_DIR}/scripts/run_opencode_macos.sh"
+fi
+for web_fn in config_server.py open_config_ui.ps1; do
+  if [[ -f "${REPO_ROOT}/scripts/${web_fn}" ]]; then
+    cp -f "${REPO_ROOT}/scripts/${web_fn}" "${TARGET_SKILL_DIR}/scripts/${web_fn}"
+  fi
+done
+python3 "${TARGET_SKILL_DIR}/scripts/config_server.py" --init-only >/dev/null 2>&1 || true
 
 python3 - "$OPENCODE_CFG" "$PROVIDER" <<'PY'
 import json, os, sys

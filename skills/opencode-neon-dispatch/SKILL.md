@@ -14,21 +14,23 @@ description: >-
 
 ## Core Routing Rules
 
-1. **Default SubAgent Replacement & Multi-Pool Token Routing (`Neon High`)**:
-   - Use OpenCode (`run_opencode_visible.ps1`) by default in place of native Antigravity subagents (`self` / `research`) for multi-file coding, refactoring, unit/integration test loops, multi-module read-only exploration, independent adversarial reviews, and batch verification.
-   - Default model is **`Neon High`**, dispatched in priority order:
-     1. **Tier 1 — Google AI Ultra Plan (`google-ai-plan/gemini-4-neon#high`)**: Used whenever the Ultra Plan third-party pool (`ai.dev/connect`) has remaining allowance (probed automatically each calendar day via `plan-quota-cooldown.json`).
-     2. **Tier 2 — Gemini API Key Monthly Developer Credits (`google/gemini-4-neon#high`, opt-in via `-EnableApiFallback`)**: For Google AI Pro (`$40/mo`) or Ultra (`$100/mo`) Developer Program GCP credits protected by AI Studio `Monthly spend cap` and `Prepay (Auto-reload: Off)`. Leave `-EnableApiFallback` omitted whenever promotional GCP credits reach `$0` so self-funded Prepay cash is never touched.
-     3. **Tier 3 — Antigravity Own Plan (`Model: "inherit"`, Zero User Interruption)**: When external pools are exhausted or 7-day OAuth sign-in has expired (`run_opencode_visible.ps1` exits with code `42` and outputs `[API_QUOTA_EXHAUSTED_FALLBACK_TO_AGY]`), **DO NOT ask the user and DO NOT pause** — immediately execute the task using Antigravity's own plan with the currently selected model (`invoke_subagent` with **`Model: "inherit"`**, or direct execution in the primary session).
-2. **Quota Exhaustion (`EXIT=42`) vs. Network/Auth Error (`EXIT != 0 && EXIT != 42`)**:
-   - **On `EXIT=42`**: Proceed immediately on Antigravity's own plan (`Model: "inherit"`). If `[NOTICE_PLAN_AUTH_EXPIRED]` was also emitted, mention at task delivery that the 7-day OAuth login expired and can be renewed via `opencode auth login --standalone google-ai-plan`.
+1. **Default SubAgent Replacement & Dynamic Multi-Pool Token Routing (`Neon High`)**:
+   - Use OpenCode (`run_opencode_visible.ps1` on Windows, `run_opencode_macos.sh` on macOS/Linux) by default in place of native Antigravity subagents (`self` / `research`) for multi-file coding, refactoring, unit/integration test loops, multi-module read-only exploration, independent adversarial reviews, and batch verification.
+   - Pool priority order and switches are dynamically controlled by `~/.config/agy-hidden-quota/routing-policy.json` (configured visually via `python config_server.py --open`):
+     - **Pool A — Google AI Ultra Plan (`google-ai-plan/gemini-4-neon#high`)**: Keyless third-party agent pool (`ai.dev/connect`), probed automatically each calendar day via `plan-quota-cooldown.json`.
+     - **Pool B — Gemini API Key Monthly Developer Credits (`google/gemini-4-neon#high`)**: Google AI Pro (`$40/mo`) or Ultra (`$100/mo`) Developer Program GCP credits protected by AI Studio `Monthly spend cap` and `protectPrepayCash`. Disabled automatically whenever promotional GCP credits reach `$0` so self-funded Prepay cash is protected.
+     - **Pool C — Antigravity Own Plan (`Model: "inherit"`, Always-On)**: Can be placed at Rank 1, 2, or 3 in the Web Console. Whenever `agy_native` is reached in the priority order (or external pools are exhausted / 7-day OAuth sign-in has expired, returning `EXIT=42` `[API_QUOTA_EXHAUSTED_FALLBACK_TO_AGY]`), **DO NOT ask the user and DO NOT pause** — immediately execute the task using Antigravity's own plan with the currently selected model (`invoke_subagent` with **`Model: "inherit"`**, or direct execution in the primary session).
+2. **Quota Exhaustion (`EXIT=42`) & Explicit 7-Day Login Expiry Reminder**:
+   - **On `EXIT=42`**: Proceed immediately on Antigravity's own plan (`Model: "inherit"`). If `[NOTICE_PLAN_AUTH_EXPIRED]` / `[ACTION_REQUIRED_TELL_USER_RELOGIN]` is emitted, the runner already popped up a desktop re-login notification AND you MUST prominently remind the user in your reply to renew 7-day sign-in via `opencode auth login --standalone google-ai-plan`.
    - **On `EXIT != 0 && EXIT != 42`**: Non-quota infrastructure error (all local proxies offline/on blocked regions, invalid API key, or timeout). Pause and report the exact cause.
 3. **Micro-Batch Slicing (`<= 6` Target Files) & Incremental Disk Writes**:
    - Split large tasks into micro-batches of `3–6` files each under `<project_root>/temp/opencode-brief-<slug>.md`, requiring incremental file writes.
-4. **Single-Window Multi-Tab Plain-Chinese Board (`pwsh.exe` + Windows Terminal)**:
-   - Invoke via `pwsh -NoProfile -ExecutionPolicy Bypass -File "$HOME/.agents/skills/opencode-neon-dispatch/scripts/run_opencode_visible.ps1"`.
-   - Each Antigravity conversation opens its own isolated tab (`<Project>·<Tag> #<ConvID>`) inside **one shared Windows Terminal client window**, alongside a dedicated `📌 额度与巡检` overview tab (keeping `>= 2` tabs active so top-right `×` close confirmation is always armed).
+4. **Auto-Closing Per-Session Terminal Tabs (`pwsh.exe` + Windows Terminal / macOS Terminal)**:
+   - On Windows, each Antigravity conversation opens its own isolated tab (`<Project>·<Tag> #<ConvID>`) inside **one shared Windows Terminal window (`-w agy-quota-board`)** with top-right `×` multi-tab close confirmation (`confirmCloseAllTabs: true`).
+   - **Auto-close on completion**: Once a conversation's sub-tasks finish, its tab displays the final result briefly (~2.2s) and **closes its own tab automatically**; when the last tab finishes, the entire terminal window closes automatically (0 leftover tabs).
    - Board text (`-OrderLabel`, `-StageTitle`, `-PlanSteps`, and `plain-result.txt`) MUST be **concise plain Chinese highlighting ONLY order, plan, and outcome** — no file paths, function names, CLI flags, or code diffs.
+5. **Local Visual Web Console (`scripts/config_server.py`)**:
+   - Launch anytime with `pwsh -NoProfile -ExecutionPolicy Bypass -File "$HOME/.agents/skills/opencode-neon-dispatch/scripts/open_config_ui.ps1"` (Windows) or `python3 ~/.agents/skills/opencode-neon-dispatch/scripts/config_server.py --open` (macOS/Linux).
 
 ## Dispatch Example (PowerShell 7)
 

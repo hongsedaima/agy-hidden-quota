@@ -6,3 +6,6 @@ temp/
 !.env.example
 .DS_Store
 Thumbs.db
+__pycache__/
+*.py[cod]
+temp/

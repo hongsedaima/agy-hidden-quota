@@ -40,3 +40,9 @@ What the installer configures automatically:
    ```
    Confirm `planStatus == "AVAILABLE"` (or API channel callable for Pro).
 3. Display the `<automation-card>` widgets for the created scheduled watchers so the user can click **Enable** in chat, then verify `SIDECAR_STATUS_RUNNING` via the read-only `GetSidecars` Language Server RPC.
+
+## Step 4: Launch the Local 3-Menu Visual Web Console (Windows & macOS)
+
+Whenever the user wants to reorder pool priority (e.g. putting AGY ahead of API Key or vice versa), toggle pools on/off, one-click install/copy login commands for any of the 7 supported agents, or inspect total dual-pool token usage:
+- **Windows**: `pwsh -NoProfile -ExecutionPolicy Bypass -File "$HOME/.agents/skills/opencode-neon-dispatch/scripts/open_config_ui.ps1"`
+- **macOS / Linux**: `python3 ~/.agents/skills/opencode-neon-dispatch/scripts/config_server.py --open`

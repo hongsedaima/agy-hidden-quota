@@ -91,8 +91,7 @@ function Test-Pwsh7BoardViewerAlive {
 function Start-JobSafeDetachedProcess {
   param([string]$CommandLine, [int]$ShowWindow = 0)
   try {
-    $si = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly
-    $si.ShowWindow = [uint16]$ShowWindow
+    $si = New-CimInstance -ClassName Win32_ProcessStartup -Property @{ ShowWindow = [uint16]$ShowWindow } -ClientOnly
     $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
       CommandLine               = $CommandLine
       ProcessStartupInformation = $si
