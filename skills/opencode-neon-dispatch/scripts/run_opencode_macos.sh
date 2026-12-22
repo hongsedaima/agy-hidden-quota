@@ -61,8 +61,14 @@ for TARGET_MODEL in "${MODELS[@]}"; do
   rm -f "$OUT_LOG"
 
   if echo "$CONTENT" | grep -Eiq "sign-in expired|invalid_grant|invalid_dpop_proof|unauthenticated|Model unavailable:.*google-ai-plan|ProviderModelNotFoundError"; then
-    if [[ "$(uname -s)" == "Darwin" ]] && command -v osascript >/dev/null 2>&1; then
-      osascript -e 'display notification "请运行 opencode auth login --standalone google-ai-plan 重新授权，当前任务已无缝切回下一顺位" with title "OpenCode 7天登录已到期"' >/dev/null 2>&1 || true
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+      printf '%s' "opencode auth login --standalone google-ai-plan" | pbcopy 2>/dev/null || true
+      if command -v osascript >/dev/null 2>&1; then
+        osascript -e 'tell application "Terminal"
+          activate
+          do script "clear; printf \"====================================================================\\n  📌 OpenCode 第三方登录尚未授权或满 7 天已到期\\n====================================================================\\n\\n  · 当前任务已 0 打断无缝切回下一顺位继续执行；\\n  · 下方重登命令已复制到剪贴板，直接 Cmd+V 回车即可执行：\\n\\n    opencode auth login --standalone google-ai-plan\\n\\n\""
+        end tell' >/dev/null 2>&1 || true
+      fi
     fi
     echo "[NOTICE_PLAN_AUTH_EXPIRED] [ACTION_REQUIRED_TELL_USER_RELOGIN] Remind user with 📌 to run: opencode auth login --standalone google-ai-plan"
     continue

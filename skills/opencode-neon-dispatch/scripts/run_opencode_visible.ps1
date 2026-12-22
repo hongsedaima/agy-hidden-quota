@@ -221,7 +221,7 @@ function Start-JobSafeDetachedProcess {
 }
 
 function Show-ExplicitAuthExpiredAlert {
-  # 1 小时内去重弹窗一次，防止并发 5 个子任务同秒弹 5 个框，同时确保用户必定收到显性桌面通知
+  # 45 分钟内去重打开一次交互式 PowerShell 重登标签页，方便用户直接复制/粘贴/回车执行重登命令
   $shouldPop = Invoke-WithBoardMutex {
     if (Test-Path -LiteralPath $AuthAlertCooldownFile) {
       try {
@@ -237,31 +237,17 @@ function Show-ExplicitAuthExpiredAlert {
   }
   if (-not $shouldPop -or -not [string]::IsNullOrWhiteSpace($BoardDirOverride)) { return }
 
-  $alertFile = Join-Path $BoardDir ("auth-alert-" + ([guid]::NewGuid().ToString("N").Substring(0, 8)) + ".json")
-  $bodyText = "OpenCode 里的 Google AI Ultra 套餐 7 天登录授权已到期（并非套餐没额度）！`r`n`r`n· 当前任务已 0 打断无缝切到下一顺位继续执行；`r`n· 请打开终端粘贴运行下面这行命令重新点一下浏览器确认，下一单即可恢复使用隐藏套餐额度：`r`n`r`nopencode auth login --standalone google-ai-plan"
-  Write-Utf8Atomic -TargetPath $alertFile -Content ((@{ title = "📌 OpenCode 7天登录到期提醒（请重登续期）"; body = $bodyText } | ConvertTo-Json -Compress))
-
-  $inlineCmd = @"
-`$ErrorActionPreference = 'SilentlyContinue'
-`$p = '$alertFile'
-if (Test-Path -LiteralPath `$p) {
-  `$d = (Get-Content -LiteralPath `$p -Raw -Encoding UTF8) | ConvertFrom-Json
-  Remove-Item -LiteralPath `$p -Force -ErrorAction SilentlyContinue
-  Add-Type -AssemblyName System.Windows.Forms
-  [System.Media.SystemSounds]::Asterisk.Play()
-  `$form = New-Object System.Windows.Forms.Form
-  `$form.TopMost = `$true
-  `$form.ShowInTaskbar = `$false
-  `$form.WindowState = 'Minimized'
-  `$form.Show()
-  `$form.Hide()
-  [void][System.Windows.Forms.MessageBox]::Show(`$form, [string]`$d.body, [string]`$d.title, [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)
-  `$form.Dispose()
-}
-"@
-  $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($inlineCmd))
-  $cmdLine = "`"$PwshExe`" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand $encoded"
-  [void](Start-JobSafeDetachedProcess -CommandLine $cmdLine -ShowWindow 0)
+  $reloginScript = Join-Path $ScriptDir "relogin_prompt.ps1"
+  $wtCmd = Get-Command wt.exe -ErrorAction SilentlyContinue
+  $launched = $false
+  if ($wtCmd -and $wtCmd.Source -and (Test-Path -LiteralPath $wtCmd.Source) -and (Test-Path -LiteralPath $reloginScript)) {
+    $wtLine = "`"$($wtCmd.Source)`" new-tab --suppressApplicationTitle --title `"📌 OpenCode 请重新登录`" `"$PwshExe`" -NoExit -NoProfile -ExecutionPolicy Bypass -File `"$reloginScript`""
+    $launched = Start-JobSafeDetachedProcess -CommandLine $wtLine -ShowWindow 1
+  }
+  if (-not $launched -and (Test-Path -LiteralPath $reloginScript)) {
+    $psLine = "`"$PwshExe`" -NoExit -NoProfile -ExecutionPolicy Bypass -File `"$reloginScript`""
+    [void](Start-JobSafeDetachedProcess -CommandLine $psLine -ShowWindow 1)
+  }
 }
 
 function Sync-AndCountActiveRuns {

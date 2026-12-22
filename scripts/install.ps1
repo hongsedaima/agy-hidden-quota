@@ -42,7 +42,7 @@ Write-Host "=== [1/5] 安装技能文件至 $TargetSkillDir ===" -ForegroundColo
 if (-not $DryRun) {
   New-Item -ItemType Directory -Force -Path (Join-Path $TargetSkillDir "scripts") | Out-Null
   Copy-Item -LiteralPath (Join-Path $SourceSkillDir "SKILL.md") -Destination (Join-Path $TargetSkillDir "SKILL.md") -Force
-  foreach ($fn in @("run_opencode_visible.ps1", "opencode_board_viewer.ps1", "check_opencode_quotas.ps1", "run_opencode_macos.sh")) {
+  foreach ($fn in @("run_opencode_visible.ps1", "opencode_board_viewer.ps1", "check_opencode_quotas.ps1", "relogin_prompt.ps1", "run_opencode_macos.sh")) {
     $srcPath = Join-Path $SourceSkillDir "scripts\$fn"
     if (Test-Path -LiteralPath $srcPath) {
       Copy-Item -LiteralPath $srcPath -Destination (Join-Path $TargetSkillDir "scripts\$fn") -Force

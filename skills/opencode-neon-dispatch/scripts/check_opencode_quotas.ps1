@@ -420,14 +420,24 @@ try {
 
   if ($shouldPopupAuthExpired) {
     $notifiedAuthDate = $todayStr
-    $authBody = "OpenCode 里的 Google AI Ultra 套餐 7 天登录授权已到期（并非套餐没额度）。`r`n`r`n你只需在本地 PowerShell 运行下面这一行命令重新点一下浏览器确认，即可继续白嫖 Ultra 套餐（Neon High）：`r`nopencode auth login --standalone google-ai-plan"
     Ensure-VisibleBoardWindowAndAppend -Lines @(
       "────────────────────────────────────────────────────────────────────",
       ("📌【Ultra 套餐 7 天登录续期提醒】 {0}（{1}）" -f $TaskLabel, $now.ToString("MM-dd HH:mm")),
       "  · 7 天登录授权已到期，重登一次（opencode auth login --standalone google-ai-plan）即可继续使用套餐额度。",
       ""
     )
-    Show-DetachedTopMostAlert -Title "📌 OpenCode Ultra 套餐：7 天登录到期提醒" -Body $authBody
+    if (-not $NoPopup) {
+      $reloginScript = Join-Path $ScriptDir "relogin_prompt.ps1"
+      $wtCmd = Get-Command wt.exe -ErrorAction SilentlyContinue
+      $openedTab = $false
+      if ($wtCmd -and $wtCmd.Source -and (Test-Path -LiteralPath $wtCmd.Source) -and (Test-Path -LiteralPath $reloginScript)) {
+        $wtLine = "`"$($wtCmd.Source)`" new-tab --suppressApplicationTitle --title `"📌 OpenCode 请重新登录`" `"$PwshExe`" -NoExit -NoProfile -ExecutionPolicy Bypass -File `"$reloginScript`""
+        $openedTab = Start-JobSafeDetachedProcess -CommandLine $wtLine -ShowWindow 1
+      }
+      if (-not $openedTab -and (Test-Path -LiteralPath $reloginScript)) {
+        [void](Start-JobSafeDetachedProcess -CommandLine "`"$PwshExe`" -NoExit -NoProfile -ExecutionPolicy Bypass -File `"$reloginScript`"" -ShowWindow 1)
+      }
+    }
     $alertTriggered = $true
   }
 
