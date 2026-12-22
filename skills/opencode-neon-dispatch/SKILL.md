@@ -27,7 +27,7 @@ description: >-
    - Split large tasks into micro-batches of `3–6` files each under `<project_root>/temp/opencode-brief-<slug>.md`, requiring incremental file writes.
 4. **Auto-Closing Per-Session Terminal Tabs (`pwsh.exe` + Windows Terminal / macOS Terminal)**:
    - On Windows, each Antigravity conversation opens its own isolated tab (`<Project>·<Tag> #<ConvID>`) inside **one shared Windows Terminal window (`-w agy-quota-board`)** with top-right `×` multi-tab close confirmation (`confirmCloseAllTabs: true`).
-   - **Auto-close on completion**: Once a conversation's sub-tasks finish, its tab displays the final result briefly (~2.2s) and **closes its own tab automatically**; when the last tab finishes, the entire terminal window closes automatically (0 leftover tabs).
+   - **Auto-close on completion (5s countdown)**: Once a conversation's sub-tasks finish, its tab displays a live `5 -> 1` second countdown (`任务已结束，本标签页将在 5 秒后自动关闭...`) so fast tasks never flash and confuse the user, then **closes its own tab automatically**; when the last tab finishes, the entire terminal window closes automatically (0 leftover tabs).
    - Board text (`-OrderLabel`, `-StageTitle`, `-PlanSteps`, and `plain-result.txt`) MUST be **concise plain Chinese highlighting ONLY order, plan, and outcome** — no file paths, function names, CLI flags, or code diffs.
 5. **Local Visual Web Console (`scripts/config_server.py`)**:
    - Launch anytime with `pwsh -NoProfile -ExecutionPolicy Bypass -File "$HOME/.agents/skills/opencode-neon-dispatch/scripts/open_config_ui.ps1"` (Windows) or `python3 ~/.agents/skills/opencode-neon-dispatch/scripts/config_server.py --open` (macOS/Linux).

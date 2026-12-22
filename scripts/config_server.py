@@ -340,20 +340,22 @@ def trigger_local_cli_install(agent_id: str) -> dict:
             pwsh = shutil.which("pwsh") or "powershell"
             wt = shutil.which("wt")
             title = f"安装 {target['name']} CLI"
-            inner = f"Write-Host '正在执行官方安装命令: {cmd_str}' -ForegroundColor Cyan; {cmd_str}; Write-Host ''; Write-Host '安装流程结束，按回车关闭此标签页...' -ForegroundColor Green; Read-Host"
+            countdown_ps = "Write-Host ''; for ($s=5; $s -ge 1; $s--) { Write-Host -NoNewline (\"`r  ⏳ 执行完毕，窗口将在 $s 秒后自动关闭...   \") -ForegroundColor Green; Start-Sleep -Seconds 1 }; exit 0"
+            inner = f"Write-Host '正在执行官方安装命令: {cmd_str}' -ForegroundColor Cyan; {cmd_str}; {countdown_ps}"
             if wt:
                 subprocess.Popen([wt, "-w", "0", "new-tab", "--title", title, pwsh, "-NoProfile", "-Command", inner])
             else:
                 subprocess.Popen([pwsh, "-NoProfile", "-Command", inner], creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
         elif platform.system().lower() == "darwin":
             escaped = cmd_str.replace("\\", "\\\\").replace('"', '\\"')
-            osa = f'tell application "Terminal" to activate\ntell application "Terminal" to do script "{escaped}"'
+            countdown_sh = 'echo ""; for s in 5 4 3 2 1; do printf "\\r  ⏳ 执行完毕，窗口将在 %d 秒后自动关闭... " "$s"; sleep 1; done; exit 0'
+            osa = f'tell application "Terminal" to activate\ntell application "Terminal" to do script "{escaped}; {countdown_sh.replace(chr(34), chr(92) + chr(34))}"'
             subprocess.Popen(["osascript", "-e", osa])
         else:
             for term in ("x-terminal-emulator", "gnome-terminal", "konsole", "xterm"):
                 tp = shutil.which(term)
                 if tp:
-                    subprocess.Popen([tp, "-e", f"bash -lc '{cmd_str}; read -p \"Done. Press Enter...\"'"])
+                    subprocess.Popen([tp, "-e", f"bash -lc '{cmd_str}; echo; for s in 5 4 3 2 1; do printf \"\\r  ⏳ Closing in %ds... \" \"$s\"; sleep 1; done'"])
                     break
         return {"ok": True, "agent": target["name"], "launchedCommand": cmd_str}
     except Exception as exc:

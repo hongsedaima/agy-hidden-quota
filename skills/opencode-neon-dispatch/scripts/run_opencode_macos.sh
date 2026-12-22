@@ -54,6 +54,14 @@ for TARGET_MODEL in "${MODELS[@]}"; do
   if [[ $CODE -eq 0 ]]; then
     cat "$OUT_LOG"
     rm -f "$OUT_LOG"
+    if [[ -t 1 ]]; then
+      echo ""
+      for s in 5 4 3 2 1; do
+        printf "\r  ⏳ 任务已结束，窗口将在 %d 秒后自动关闭... " "$s"
+        sleep 1
+      done
+      echo ""
+    fi
     exit 0
   fi
 

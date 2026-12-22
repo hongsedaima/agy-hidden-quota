@@ -8,7 +8,9 @@
 
   [string]$TabTitle = "OpenCode 执行看板",
 
-  [string]$HeaderSubtitle = "本会话独立进度标签页 · 任务完成后自动关闭本标签"
+  [string]$HeaderSubtitle = "本会话独立进度标签页 · 任务完成后倒计时 5 秒自动关闭",
+
+  [int]$CloseCountdownSeconds = 5
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -127,10 +129,28 @@ try {
       $idleTicksAfterFinish = 0
     } elseif ($sawAnyActivity) {
       $idleTicksAfterFinish++
-      # 任务收尾展示约 2.2 秒结果后自动退出当前标签页；当最后一个标签页退出时，该专属终端窗口自动一并关闭
-      if ($idleTicksAfterFinish -ge 9) {
-        Write-Host "  ✓ 本会话当前批次已执行完毕，正在自动关闭标签页..." -ForegroundColor DarkGray
-        Start-Sleep -Milliseconds 350
+      # 先多等 1 个轮询周期确保最后一行结果完整刷出，再执行 5 秒可见倒计时后自动关闭标签/窗口
+      if ($idleTicksAfterFinish -ge 2) {
+        $resumed = $false
+        $totalSec = [Math]::Max(1, $CloseCountdownSeconds)
+        Write-Host ""
+        for ($sec = $totalSec; $sec -ge 1; $sec--) {
+          Write-Host -NoNewline ("`r  ⏳ 任务已结束，本标签页将在 {0} 秒后自动关闭...   " -f $sec) -ForegroundColor DarkGray
+          for ($sub = 0; $sub -lt 4; $sub++) {
+            Start-Sleep -Milliseconds 250
+            if (Test-HasLiveSessionRuns) {
+              $resumed = $true
+              break
+            }
+          }
+          if ($resumed) { break }
+        }
+        if ($resumed) {
+          Write-Host ("`r" + (" " * 64) + "`r") -NoNewline
+          $idleTicksAfterFinish = 0
+          continue
+        }
+        Write-Host ""
         break
       }
     } else {
