@@ -335,10 +335,23 @@ function Ensure-VisibleBoardWindow {
       $wtCmd = Get-Command wt.exe -ErrorAction SilentlyContinue
       $launched = $false
       if ($wtCmd -and $wtCmd.Source -and (Test-Path -LiteralPath $wtCmd.Source)) {
-        try {
-          & $wtCmd.Source -w agy-quota-board new-tab --suppressApplicationTitle --title $SessionTabTitle $PwshExe -NoProfile -ExecutionPolicy Bypass -File $ViewerScript -BoardLogPath $BoardLog -PidFilePath $BoardPidFile -ActiveRunsDir $SessionActiveDir -TabTitle $SessionTabTitle -HeaderSubtitle $subtitle | Out-Null
-          $launched = $true
-        } catch {}
+        # 通过 WMI Win32_Process.Create 脱离宿主 Job Object 拉起 wt.exe，并指定 closeOnExit=always 的专属隐藏 Profile，
+        # 彻底杜绝宿主回合结束时强杀子进程导致 Windows Terminal 卡在「已退出进程，代码为 4294967295 (0xffffffff)」提示
+        $wtSettingsCandidates = @(
+          "$env:LOCALAPPDATA\Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json",
+          "$env:LOCALAPPDATA\Packages\Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe\LocalState\settings.json",
+          "$env:LOCALAPPDATA\Microsoft\Windows Terminal\settings.json"
+        )
+        $hasBoardProfile = $false
+        foreach ($stp in $wtSettingsCandidates) {
+          if (Test-Path -LiteralPath $stp) {
+            $rawSt = Get-Content -LiteralPath $stp -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+            if ($rawSt -match '"AGY Quota Board"') { $hasBoardProfile = $true; break }
+          }
+        }
+        $profileArg = if ($hasBoardProfile) { ' --profile "AGY Quota Board"' } else { '' }
+        $wtLine = "`"$($wtCmd.Source)`" -w agy-quota-board new-tab$profileArg --suppressApplicationTitle --title `"$SessionTabTitle`" `"$PwshExe`" -NoProfile -ExecutionPolicy Bypass -File `"$ViewerScript`" -BoardLogPath `"$BoardLog`" -PidFilePath `"$BoardPidFile`" -ActiveRunsDir `"$SessionActiveDir`" -TabTitle `"$SessionTabTitle`" -HeaderSubtitle `"$subtitle`""
+        $launched = Start-JobSafeDetachedProcess -CommandLine $wtLine -ShowWindow 1
       }
       if (-not $launched) {
         $cmd = "`"$PwshExe`" -NoProfile -ExecutionPolicy Bypass -File `"$ViewerScript`" -BoardLogPath `"$BoardLog`" -PidFilePath `"$BoardPidFile`" -ActiveRunsDir `"$SessionActiveDir`" -TabTitle `"$SessionTabTitle`" -HeaderSubtitle `"$subtitle`""
@@ -758,7 +771,7 @@ try {
 
       $combined = Get-CombinedTechOutput
       $isPlanQuota = $combined -match "reached your monthly Google AI Ultra allowance|provider\.quota"
-      $isPlanAuth = $combined -match "invalid_grant|invalid_dpop_proof|unauthenticated|Asked to reconnect|sign-in expired"
+      $isPlanAuth = $combined -match "invalid_grant|invalid_dpop_proof|unauthenticated|Asked to reconnect|sign-in expired|Model unavailable:\s*google-ai-plan|ProviderModelNotFoundError"
       $isPlanUnavailable = $isPlanQuota -or $isPlanAuth -or ($combined -match "RESOURCE_EXHAUSTED|\b402\b|\b429\b|\b401\b|\b403\b")
       if ($isPlanUnavailable) {
         if ($isPlanQuota) {

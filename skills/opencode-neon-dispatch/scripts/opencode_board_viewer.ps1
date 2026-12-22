@@ -115,6 +115,12 @@ try {
       }
     }
 
+    $closeSig = Join-Path $dir "close.signal"
+    if (Test-Path -LiteralPath $closeSig) {
+      Remove-Item -LiteralPath $closeSig -Force -ErrorAction SilentlyContinue
+      break
+    }
+
     $hasLive = Test-HasLiveSessionRuns
     if ($hasLive) {
       $sawAnyActivity = $true
@@ -134,7 +140,9 @@ try {
 
     Start-Sleep -Milliseconds 250
   }
+} catch {
+  # 吞掉任何收尾竞争异常，确保永远以退出码 0 干净结束，避免触发终端非零退出码驻留提示
 } finally {
   Remove-Item -LiteralPath $PidFilePath -Force -ErrorAction SilentlyContinue
 }
-exit 0
+[Environment]::Exit(0)

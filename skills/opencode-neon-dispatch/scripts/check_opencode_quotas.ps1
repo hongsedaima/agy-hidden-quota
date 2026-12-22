@@ -363,7 +363,7 @@ try {
     $planStatus = "AVAILABLE"
     $planPlain = "Google AI Ultra Plan 套餐（Neon High）当前额度充足且可正常调用！"
     Invoke-WithBoardMutex { Remove-Item -LiteralPath $PlanCooldownFile -Force -ErrorAction SilentlyContinue } | Out-Null
-  } elseif ($planProbe.Output -match "sign-in expired|invalid_grant|invalid_dpop_proof|unauthenticated|Asked to reconnect") {
+  } elseif ($planProbe.Output -match "sign-in expired|invalid_grant|invalid_dpop_proof|unauthenticated|Asked to reconnect|Model unavailable:\s*google-ai-plan|ProviderModelNotFoundError") {
     $planStatus = "AUTH_EXPIRED"
     $planPlain = "OpenCode 的 7 天 Google 登录授权已到期，需运行 opencode auth login --standalone google-ai-plan 重新登录续期。"
   } elseif ($planProbe.Output -match "reached your monthly Google AI Ultra allowance|provider\.quota") {

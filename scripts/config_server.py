@@ -762,11 +762,8 @@ def _extract_opencode_binary_efforts(model_ids: list[str]) -> dict[str, list[str
     return found
 
 
-def get_third_party_models_state(force_refresh: bool = False, simulate_unauth: bool = False) -> dict:
+def get_third_party_models_state(force_refresh: bool = False) -> dict:
     """Live-check third-party agent login status and available Google AI Ultra models + thinking depths."""
-    if simulate_unauth:
-        return {"authenticated": False, "agentName": "OpenCode", "models": []}
-
     now = time.time()
     if not force_refresh and _TP_MODELS_CACHE["data"] is not None and (now - _TP_MODELS_CACHE["ts"]) < 45:
         return _TP_MODELS_CACHE["data"]
@@ -1893,9 +1890,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   async function loadThirdPartyModels(forceRefresh = false) {
-    const qs = new URLSearchParams(window.location.search);
-    const simUnauth = qs.get("simulate_unauth") === "1" ? "&simulate_unauth=1" : "";
-    const url = `/api/third-party-models?refresh=${forceRefresh ? "1" : "0"}${simUnauth}`;
+    const url = `/api/third-party-models?refresh=${forceRefresh ? "1" : "0"}`;
     try {
       const r = await fetch(url, { cache: "no-store" });
       tpModelsState = await r.json();
@@ -2378,8 +2373,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
             parsed_url = urllib.parse.urlparse(self.path)
             qs = urllib.parse.parse_qs(parsed_url.query)
             force = (qs.get("refresh") or ["0"])[0] == "1"
-            sim_unauth = (qs.get("simulate_unauth") or ["0"])[0] == "1"
-            self._send_json(200, get_third_party_models_state(force_refresh=force, simulate_unauth=sim_unauth))
+            self._send_json(200, get_third_party_models_state(force_refresh=force))
             return
         if self.path.startswith("/api/tokens"):
             self._send_json(200, collect_dual_pool_token_ledger())

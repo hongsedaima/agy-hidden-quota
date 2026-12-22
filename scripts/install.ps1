@@ -100,6 +100,33 @@ foreach ($wtPath in $wtSettingsCandidates) {
       $wtObj["windowingBehavior"] = "useAnyExisting"
       $wtObj["warning.confirmCloseAllTabs"] = $true
       $wtObj["tabWidthMode"] = "titleLength"
+      if (-not $wtObj.ContainsKey("profiles") -or -not ($wtObj["profiles"] -is [System.Collections.IDictionary])) {
+        $wtObj["profiles"] = @{}
+      }
+      if (-not $wtObj["profiles"].ContainsKey("list") -or -not $wtObj["profiles"]["list"]) {
+        $wtObj["profiles"]["list"] = @()
+      }
+      $pwshCmd = (Get-Command pwsh -ErrorAction SilentlyContinue).Source
+      if (-not $pwshCmd) { $pwshCmd = "C:\Program Files\PowerShell\7\pwsh.exe" }
+      $boardProfile = [ordered]@{
+        guid        = "{a679b0a4-7c01-4e92-9b1f-0c0de00b0a4d}"
+        name        = "AGY Quota Board"
+        hidden      = $true
+        closeOnExit = "always"
+        commandline = $pwshCmd
+      }
+      $newList = New-Object System.Collections.ArrayList
+      $replaced = $false
+      foreach ($item in $wtObj["profiles"]["list"]) {
+        if ($item["name"] -eq "AGY Quota Board" -or $item["guid"] -eq "{a679b0a4-7c01-4e92-9b1f-0c0de00b0a4d}") {
+          [void]$newList.Add($boardProfile)
+          $replaced = $true
+        } else {
+          [void]$newList.Add($item)
+        }
+      }
+      if (-not $replaced) { [void]$newList.Add($boardProfile) }
+      $wtObj["profiles"]["list"] = @($newList)
       [System.IO.File]::WriteAllText($wtPath, ($wtObj | ConvertTo-Json -Depth 16), [System.Text.UTF8Encoding]::new($false))
     }
   }

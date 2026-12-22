@@ -60,7 +60,7 @@ for TARGET_MODEL in "${MODELS[@]}"; do
   CONTENT="$(cat "$OUT_LOG")"
   rm -f "$OUT_LOG"
 
-  if echo "$CONTENT" | grep -Eiq "sign-in expired|invalid_grant|invalid_dpop_proof|unauthenticated"; then
+  if echo "$CONTENT" | grep -Eiq "sign-in expired|invalid_grant|invalid_dpop_proof|unauthenticated|Model unavailable:.*google-ai-plan|ProviderModelNotFoundError"; then
     if [[ "$(uname -s)" == "Darwin" ]] && command -v osascript >/dev/null 2>&1; then
       osascript -e 'display notification "请运行 opencode auth login --standalone google-ai-plan 重新授权，当前任务已无缝切回下一顺位" with title "OpenCode 7天登录已到期"' >/dev/null 2>&1 || true
     fi
