@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -150,6 +151,10 @@ def get_policy_path() -> Path:
     return Path.home() / ".config" / "agy-hidden-quota" / "routing-policy.json"
 
 
+def get_local_api_key_path() -> Path:
+    return Path.home() / ".config" / "agy-hidden-quota" / "api-key.json"
+
+
 def get_opencode_config_path() -> Path:
     return Path.home() / ".config" / "opencode" / "opencode.json"
 
@@ -165,7 +170,7 @@ def default_policy() -> dict:
         "modelVariant": "gemini-4-neon#high",
         "pools": [
             {"id": "ultra_plan", "enabled": True},
-            {"id": "api_key", "enabled": False, "protectPrepayCash": True},
+            {"id": "api_key", "enabled": False},
             {"id": "agy_native", "enabled": True, "lockedOn": True},
         ],
     }
@@ -194,7 +199,6 @@ def normalize_policy(raw: dict | None) -> dict:
                     {
                         "id": "api_key",
                         "enabled": bool(item.get("enabled", False)),
-                        "protectPrepayCash": bool(item.get("protectPrepayCash", True)),
                     }
                 )
             else:
@@ -340,12 +344,32 @@ def trigger_local_cli_install(agent_id: str) -> dict:
             pwsh = shutil.which("pwsh") or "powershell"
             wt = shutil.which("wt")
             title = f"安装 {target['name']} CLI"
-            countdown_ps = "Write-Host ''; for ($s=5; $s -ge 1; $s--) { Write-Host -NoNewline (\"`r  ⏳ 执行完毕，窗口将在 $s 秒后自动关闭...   \") -ForegroundColor Green; Start-Sleep -Seconds 1 }; exit 0"
-            inner = f"Write-Host '正在执行官方安装命令: {cmd_str}' -ForegroundColor Cyan; {cmd_str}; {countdown_ps}"
+            ps_script = (
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n"
+                f"Write-Host '正在执行官方安装命令: {cmd_str}' -ForegroundColor Cyan\n"
+                "Write-Host ''\n"
+                f"{cmd_str}\n"
+                "Write-Host ''\n"
+                "for ($s = 5; $s -ge 1; $s--) {\n"
+                "  Write-Host -NoNewline (\"`r  ⏳ 执行完毕，本标签页将在 $s 秒后自动关闭...   \") -ForegroundColor Green\n"
+                "  Start-Sleep -Seconds 1\n"
+                "}\n"
+                "[Environment]::Exit(0)\n"
+            )
+            encoded = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
             if wt:
-                subprocess.Popen([wt, "-w", "0", "new-tab", "--title", title, pwsh, "-NoProfile", "-Command", inner])
+                wt_args = [wt, "-w", "0", "new-tab"]
+                local_app = os.environ.get("LOCALAPPDATA") or ""
+                wt_settings = Path(local_app) / "Packages" / "Microsoft.WindowsTerminal_8wekyb3d8bbwe" / "LocalState" / "settings.json"
+                if wt_settings.is_file() and '"AGY Quota Board"' in wt_settings.read_text(encoding="utf-8", errors="ignore"):
+                    wt_args.extend(["--profile", "AGY Quota Board"])
+                wt_args.extend(["--suppressApplicationTitle", "--title", title, pwsh, "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded])
+                subprocess.Popen(wt_args)
             else:
-                subprocess.Popen([pwsh, "-NoProfile", "-Command", inner], creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+                subprocess.Popen(
+                    [pwsh, "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
+                    creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+                )
         elif platform.system().lower() == "darwin":
             escaped = cmd_str.replace("\\", "\\\\").replace('"', '\\"')
             countdown_sh = 'echo ""; for s in 5 4 3 2 1; do printf "\\r  ⏳ 执行完毕，窗口将在 %d 秒后自动关闭... " "$s"; sleep 1; done; exit 0'
@@ -727,6 +751,133 @@ def get_agy_quota_remaining(force_refresh: bool = False) -> dict:
         return res
 
 
+_API_KEY_STATUS_CACHE: dict = {"ts": 0.0, "data": None}
+
+
+def mask_secret_key(raw_key: str) -> str:
+    s = (raw_key or "").strip()
+    if len(s) > 12:
+        return f"{s[:6]}••••{s[-4:]}"
+    return "••••••••" if s else ""
+
+
+def get_api_key_status(force_refresh: bool = False) -> dict:
+    """Check whether a Gemini API Key is already bound locally or inside OpenCode (returns masked preview only)."""
+    local_file = get_local_api_key_path()
+    if local_file.is_file():
+        try:
+            obj = json.loads(local_file.read_text(encoding="utf-8"))
+            k = str(obj.get("apiKey") or "").strip()
+            if k:
+                return {"configured": True, "maskedKey": mask_secret_key(k), "source": "web_console"}
+        except Exception:
+            pass
+
+    now = time.time()
+    if not force_refresh and _API_KEY_STATUS_CACHE["data"] is not None and (now - _API_KEY_STATUS_CACHE["ts"]) < 30:
+        return _API_KEY_STATUS_CACHE["data"]
+
+    oc_bin = shutil.which("opencode") or shutil.which("opencode.cmd") or shutil.which("opencode.exe")
+    if oc_bin:
+        try:
+            proc = subprocess.run(
+                [oc_bin, "auth", "export", "--standalone"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="ignore",
+                timeout=8,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                items = json.loads(proc.stdout.strip())
+                if isinstance(items, list):
+                    for it in items:
+                        if isinstance(it, dict) and it.get("integrationID") == "google":
+                            val = it.get("value") or {}
+                            k = str(val.get("key") or "").strip()
+                            if k:
+                                res = {"configured": True, "maskedKey": mask_secret_key(k), "source": "opencode"}
+                                _API_KEY_STATUS_CACHE.update({"ts": time.time(), "data": res})
+                                return res
+        except Exception:
+            pass
+
+    res = {"configured": False, "maskedKey": "", "source": ""}
+    _API_KEY_STATUS_CACHE.update({"ts": time.time(), "data": res})
+    return res
+
+
+def save_api_key_binding(raw_payload: dict) -> dict:
+    """Persist user-pasted Gemini API Key locally (0600) and sync into OpenCode credentials via stdin."""
+    key = str((raw_payload or {}).get("apiKey") or "").strip()
+    if len(key) < 12 or any(ch.isspace() for ch in key):
+        return {"ok": False, "error": "invalid_api_key_format"}
+
+    key_path = get_local_api_key_path()
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = key_path.with_suffix(f".{os.getpid()}.tmp")
+    payload = {
+        "apiKey": key,
+        "updatedAt": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+    }
+    tmp_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    try:
+        os.chmod(tmp_path, 0o600)
+    except Exception:
+        pass
+    os.replace(tmp_path, key_path)
+
+    oc_synced = False
+    oc_bin = shutil.which("opencode") or shutil.which("opencode.cmd") or shutil.which("opencode.exe")
+    if oc_bin:
+        try:
+            exp = subprocess.run(
+                [oc_bin, "auth", "export", "--standalone"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="ignore",
+                timeout=8,
+            )
+            entries = json.loads(exp.stdout.strip()) if (exp.returncode == 0 and exp.stdout.strip()) else []
+            if not isinstance(entries, list):
+                entries = []
+            updated_existing = False
+            for it in entries:
+                if isinstance(it, dict) and it.get("integrationID") == "google":
+                    it["active"] = True
+                    it["label"] = it.get("label") or "Gemini API key"
+                    it["value"] = {"type": "key", "key": key}
+                    updated_existing = True
+                    break
+            if not updated_existing:
+                entries.append(
+                    {
+                        "id": f"cred_agy_{int(time.time())}",
+                        "integrationID": "google",
+                        "label": "Gemini API key",
+                        "active": True,
+                        "value": {"type": "key", "key": key},
+                    }
+                )
+            imp = subprocess.run(
+                [oc_bin, "auth", "import", "--standalone"],
+                input=json.dumps(entries, ensure_ascii=False),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="ignore",
+                timeout=8,
+            )
+            oc_synced = imp.returncode == 0
+        except Exception:
+            pass
+
+    masked = mask_secret_key(key)
+    _API_KEY_STATUS_CACHE.update({"ts": time.time(), "data": {"configured": True, "maskedKey": masked, "source": "web_console"}})
+    return {"ok": True, "maskedKey": masked, "opencodeSynced": oc_synced}
+
+
 _TP_MODELS_CACHE: dict = {"ts": 0.0, "data": None}
 _TP_MODELS_LOCK = threading.Lock()
 _FALLBACK_EFFORTS = {
@@ -934,7 +1085,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
   }
 
-  /* Row 2: Dedicated Main Menu Bar (Separate from Language Toggle) */
+  /* Row 2: Dedicated Main Menu Bar */
   .nav-row {
     margin-bottom: 20px;
   }
@@ -1039,7 +1190,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   .pool-item:active { cursor: grabbing; }
-  .pool-item.off { opacity: 0.62; }
+  .pool-item.off { opacity: 0.65; }
   .pool-item.drag-over { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); }
 
   .pool-bar {
@@ -1098,9 +1249,17 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .model-badge {
     font-size: 11.5px;
     font-weight: 600;
-    font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
     color: var(--ink-2);
     background: var(--subtle);
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+
+  .ok-mini-badge {
+    font-size: 11.5px;
+    font-weight: 650;
+    color: var(--green);
+    background: var(--green-soft);
     padding: 2px 8px;
     border-radius: 999px;
   }
@@ -1190,7 +1349,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   .drawer.open { display: block; }
 
-  /* Checkable Model & Thinking Depth Selector inside 3P Agent Drawer */
   .opt-group { margin-bottom: 10px; }
   .opt-group:last-child { margin-bottom: 0; }
 
@@ -1271,15 +1429,33 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   .unauth-actions { display: flex; gap: 6px; }
 
-  .check-line {
+  /* Direct Web UI API Key Bind Row */
+  .key-bind-row {
     display: flex;
     align-items: center;
-    gap: 7px;
-    margin-bottom: 8px;
-    cursor: pointer;
+    gap: 8px;
+    margin-bottom: 9px;
   }
 
-  .check-line input { accent-color: var(--blue); }
+  .key-input {
+    flex: 1;
+    min-width: 0;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--ink);
+    font-size: 12.5px;
+    padding: 7px 10px;
+    border-radius: 7px;
+    outline: none;
+  }
+
+  .key-input:focus { border-color: var(--blue); background: #FFF; }
+
+  .cap-hint {
+    font-size: 12px;
+    color: var(--ink-2);
+    margin: 0 0 8px;
+  }
 
   .links-inline {
     display: flex;
@@ -1434,7 +1610,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     color: var(--ink);
     font-size: 12px;
     font-weight: 650;
-    padding: 4px 10px;
+    padding: 5px 11px;
     border-radius: 6px;
     cursor: pointer;
     white-space: nowrap;
@@ -1443,7 +1619,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .act-btn.blue { background: var(--blue); border-color: var(--blue); color: #FFF; }
   .act-btn.done { background: var(--green-soft); border-color: #6EE7B7; color: var(--green); }
 
-  /* Tab 4: Usage Stats */
+  /* Tab 4: Usage Stats — Unified Sans-Serif Font (Including '亿' / '万') */
   .stats {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
@@ -1459,8 +1635,18 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   .stat-k { font-size: 12px; color: var(--ink-2); margin-bottom: 4px; }
-  .stat-v { font-size: 21px; font-weight: 800; font-family: ui-monospace, Consolas, monospace; }
-  .stat-s { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .stat-v {
+    font-size: 21px;
+    font-weight: 780;
+    font-family: inherit;
+    font-variant-numeric: tabular-nums;
+  }
+  .stat-s {
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-top: 2px;
+    font-variant-numeric: tabular-nums;
+  }
 
   .u-item {
     background: var(--card);
@@ -1476,6 +1662,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
     padding: 12px 15px;
   }
 
+  .u-total {
+    font-family: inherit;
+    font-weight: 740;
+    font-variant-numeric: tabular-nums;
+  }
+
   .u-more {
     display: none;
     padding: 10px 15px 12px;
@@ -1483,6 +1675,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     font-size: 12px;
     color: var(--ink-2);
     line-height: 1.7;
+    font-variant-numeric: tabular-nums;
   }
 
   .u-more.open { display: block; }
@@ -1517,7 +1710,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </nav>
     </div>
 
-    <!-- TAB 1: Guide (First Tab) -->
+    <!-- TAB 1: Guide -->
     <section id="panel-guide" class="panel active" data-testid="panel-guide">
       <div class="guide-card" id="guideContent"></div>
     </section>
@@ -1579,7 +1772,14 @@ HTML_PAGE = r"""<!DOCTYPE html>
       notloggedBadge: "未登录",
       goLogin: "去登录 →",
       recheckLogin: "重新检测",
-      prepayGuard: "赠金为 $0 时禁扣自费余额",
+      keyBoundBadge: "已绑定 Key",
+      keyUnboundBadge: "未绑定 Key",
+      keyPlaceholderBound: (m) => `已绑定 (${m})，粘贴新 API Key 可覆盖`,
+      keyPlaceholderEmpty: "在此直接粘贴 AI Studio API Key",
+      bindKeyBtn: "保存绑定",
+      bindingKey: "绑定中",
+      keySaved: "✓ 已绑定",
+      capNotice: "防超支提示：请在官方「设消费封顶」将月度上限设为不超过当月赠金额度。",
       claimCredits: "领赠金 ↗",
       getApiKey: "拿 API Key ↗",
       setCap: "设消费封顶 ↗",
@@ -1628,8 +1828,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
               <thead>
                 <tr>
                   <th>资源池</th>
-                  <th>Google AI Ultra（可用 3 个）</th>
-                  <th>Google AI Pro（可用 2 个）</th>
+                  <th>Google AI Ultra</th>
+                  <th>Google AI Pro</th>
                   <th>配置方法</th>
                 </tr>
               </thead>
@@ -1642,8 +1842,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
                 </tr>
                 <tr>
                   <td><strong>API Key 赠金池</strong></td>
-                  <td>✅ 可用（$100/月）</td>
-                  <td>✅ 可用（$40/月）</td>
+                  <td>✅ 可用（$40 或 $100/月）</td>
+                  <td>✅ 可用（$10/月）</td>
                   <td><strong>绑定API KEY</strong></td>
                 </tr>
                 <tr>
@@ -1683,7 +1883,14 @@ HTML_PAGE = r"""<!DOCTYPE html>
       notloggedBadge: "Not signed in",
       goLogin: "Sign In →",
       recheckLogin: "Re-check",
-      prepayGuard: "Block Prepay cash when promotional credit hits $0",
+      keyBoundBadge: "Key Bound",
+      keyUnboundBadge: "No Key",
+      keyPlaceholderBound: (m) => `Bound (${m}) — paste a new API Key to replace`,
+      keyPlaceholderEmpty: "Paste your AI Studio API Key directly here",
+      bindKeyBtn: "Save Key",
+      bindingKey: "Saving",
+      keySaved: "✓ Bound",
+      capNotice: "Overage protection: Set your official AI Studio Monthly Spend Cap at or below your monthly credit.",
       claimCredits: "Claim Credits ↗",
       getApiKey: "Get API Key ↗",
       setCap: "Set Spend Cap ↗",
@@ -1732,8 +1939,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
               <thead>
                 <tr>
                   <th>Resource Pool</th>
-                  <th>Google AI Ultra (3 Pools)</th>
-                  <th>Google AI Pro (2 Pools)</th>
+                  <th>Google AI Ultra</th>
+                  <th>Google AI Pro</th>
                   <th>Method</th>
                 </tr>
               </thead>
@@ -1746,8 +1953,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
                 </tr>
                 <tr>
                   <td><strong>API Key Credit Pool</strong></td>
-                  <td>✅ Available ($100/mo)</td>
-                  <td>✅ Available ($40/mo)</td>
+                  <td>✅ Available ($40 or $100/mo)</td>
+                  <td>✅ Available ($10/mo)</td>
                   <td><strong>Bind API KEY</strong></td>
                 </tr>
                 <tr>
@@ -1783,6 +1990,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   let state = { modelVariant: "gemini-4-neon#high", pools: [] };
   let agyUsage = null;
   let tpModelsState = null;
+  let apiKeyStatus = { configured: false, maskedKey: "" };
   let dirty = false;
   let statusKey = "";
   let openDrawerId = null;
@@ -1902,6 +2110,16 @@ HTML_PAGE = r"""<!DOCTYPE html>
     renderPools();
   }
 
+  async function loadApiKeyStatus() {
+    try {
+      const r = await fetch("/api/api-key-status", { cache: "no-store" });
+      apiKeyStatus = await r.json();
+    } catch (_) {
+      apiKeyStatus = { configured: false, maskedKey: "" };
+    }
+    renderPools();
+  }
+
   function buildUltraDrawerHtml(L) {
     if (!tpModelsState) {
       return `<div>${L.loadingModels}</div>`;
@@ -2012,6 +2230,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
         } else {
           statusBadge = `<span class="warn-badge" data-testid="ultra-unauth-badge">${L.notloggedBadge}</span>`;
         }
+      } else if (isApi) {
+        if (apiKeyStatus && apiKeyStatus.configured) {
+          statusBadge = `<span class="ok-mini-badge" data-testid="api-key-badge">${L.keyBoundBadge}</span>`;
+        } else {
+          statusBadge = `<span class="warn-badge" data-testid="api-key-badge">${L.keyUnboundBadge}</span>`;
+        }
       }
 
       let extraRight = "";
@@ -2027,12 +2251,16 @@ HTML_PAGE = r"""<!DOCTYPE html>
       if (isUltra) {
         drawerHtml = `<div class="drawer ${isOpen ? "open" : ""}" data-testid="drawer-ultra_plan">${buildUltraDrawerHtml(L)}</div>`;
       } else if (isApi) {
+        const ph = (apiKeyStatus && apiKeyStatus.configured)
+          ? L.keyPlaceholderBound(apiKeyStatus.maskedKey)
+          : L.keyPlaceholderEmpty;
         drawerHtml = `
           <div class="drawer ${isOpen ? "open" : ""}" data-testid="drawer-api_key">
-            <label class="check-line">
-              <input type="checkbox" data-testid="prepay-guard-checkbox" ${item.protectPrepayCash !== false ? "checked" : ""} />
-              <span>${L.prepayGuard}</span>
-            </label>
+            <div class="key-bind-row">
+              <input type="password" class="key-input" data-testid="api-key-input" placeholder="${ph}" autocomplete="off" />
+              <button type="button" class="act-btn blue" data-testid="api-key-save-btn">${L.bindKeyBtn}</button>
+            </div>
+            <p class="cap-hint">${L.capNotice}</p>
             <div class="links-inline">
               <a href="https://developers.google.com/program/my-benefits" target="_blank" rel="noopener noreferrer">${L.claimCredits}</a>
               <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener noreferrer">${L.getApiKey}</a>
@@ -2109,10 +2337,34 @@ HTML_PAGE = r"""<!DOCTYPE html>
       }
 
       if (isApi) {
-        div.querySelector('[data-testid="prepay-guard-checkbox"]').addEventListener("change", e => {
-          state.pools[idx].protectPrepayCash = e.target.checked;
-          markDirty(true);
-        });
+        const inp = div.querySelector('[data-testid="api-key-input"]');
+        const sBtn = div.querySelector('[data-testid="api-key-save-btn"]');
+        const submitKey = async () => {
+          const val = (inp.value || "").trim();
+          if (!val) { inp.focus(); return; }
+          sBtn.disabled = true;
+          sBtn.textContent = L.bindingKey;
+          try {
+            const r = await fetch("/api/api-key", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ apiKey: val })
+            });
+            const d = await r.json();
+            if (d.ok) {
+              apiKeyStatus = { configured: true, maskedKey: d.maskedKey };
+              inp.value = "";
+              sBtn.classList.add("done");
+              sBtn.textContent = L.keySaved;
+              setTimeout(() => renderPools(), 900);
+              return;
+            }
+          } catch (_) {}
+          sBtn.disabled = false;
+          sBtn.textContent = L.bindKeyBtn;
+        };
+        sBtn.addEventListener("click", submitKey);
+        inp.addEventListener("keydown", ev => { if (ev.key === "Enter") submitKey(); });
       }
       el.appendChild(div);
     });
@@ -2215,7 +2467,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     document.getElementById("kpiGrid").innerHTML = `
       <div class="stat-card" data-testid="kpi-grand-total">
         <div class="stat-k">${L.kpiTotal}</div>
-        <div class="stat-v">${fmt(ledger.grandTotalTokens)}</div>
+        <div class="stat-v" data-testid="kpi-grand-val">${fmt(ledger.grandTotalTokens)}</div>
         <div class="stat-s">${ledger.grandTotalSessions} ${L.sessions}</div>
       </div>
       <div class="stat-card" data-testid="kpi-ultra-pool">
@@ -2242,7 +2494,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <div class="u-bar">
           <strong>${ag.name}</strong>
           <div style="display:flex;align-items:center;gap:10px;">
-            <strong style="font-family:ui-monospace,Consolas,monospace;">${fmt(ag.totalTokens)}</strong>
+            <strong class="u-total" data-testid="agent-total-${ag.id}">${fmt(ag.totalTokens)}</strong>
             <button type="button" class="quiet-btn" data-testid="toggle-usage-detail-${ag.id}">${L.details} ${open ? "▴" : "▾"}</button>
           </div>
         </div>
@@ -2286,7 +2538,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     state.modelVariant = "gemini-4-neon#high";
     state.pools = [
       { id: "ultra_plan", enabled: true },
-      { id: "api_key", enabled: false, protectPrepayCash: true },
+      { id: "api_key", enabled: false },
       { id: "agy_native", enabled: true, lockedOn: true }
     ];
     markDirty(true, "clickSaveHint");
@@ -2319,7 +2571,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
   });
 
   (async () => {
-    // Clean up any older persistent localStorage key so browser language auto-detection always works cleanly
     try { localStorage.removeItem("agy_quota_lang"); } catch (_) {}
     setLang(detectBrowserLang(), false);
 
@@ -2335,6 +2586,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     renderAll();
 
     loadThirdPartyModels(false);
+    loadApiKeyStatus();
     fetch("/api/agy-usage", { cache: "no-store" })
       .then(r => r.json())
       .then(u => { agyUsage = u; renderPools(); })
@@ -2371,6 +2623,9 @@ class ConfigHandler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/agy-usage"):
             self._send_json(200, get_agy_quota_remaining())
             return
+        if self.path.startswith("/api/api-key-status"):
+            self._send_json(200, get_api_key_status())
+            return
         if self.path.startswith("/api/third-party-models"):
             parsed_url = urllib.parse.urlparse(self.path)
             qs = urllib.parse.parse_qs(parsed_url.query)
@@ -2402,6 +2657,9 @@ class ConfigHandler(BaseHTTPRequestHandler):
 
         if self.path == "/api/policy":
             self._send_json(200, save_policy(parsed))
+            return
+        if self.path == "/api/api-key":
+            self._send_json(200, save_api_key_binding(parsed))
             return
         if self.path == "/api/install-agent":
             self._send_json(200, trigger_local_cli_install(str(parsed.get("agentId") or "")))

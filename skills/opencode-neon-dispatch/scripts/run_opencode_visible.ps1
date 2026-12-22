@@ -516,10 +516,21 @@ try {
 
   # 先读取可视化配置台保存的单源顺位 (~/.config/agy-hidden-quota/routing-policy.json)
   # 若用户已把 AGY 自有额度拖到第 1 顺位，直接 <0.1s 交回 AGY，连终端标签页都无需多余弹出
-  $PolicyPath = if (-not [string]::IsNullOrWhiteSpace($PolicyFileOverride)) {
+    $PolicyPath = if (-not [string]::IsNullOrWhiteSpace($PolicyFileOverride)) {
     $PolicyFileOverride
   } else {
     Join-Path $HOME ".config\agy-hidden-quota\routing-policy.json"
+  }
+
+  # 若用户在网页控制台直接粘贴绑定了 API Key，则自动注入当前进程 GEMINI_API_KEY 供所有第三方工具使用
+  $LocalApiKeyFile = Join-Path $HOME ".config\agy-hidden-quota\api-key.json"
+  if ([string]::IsNullOrWhiteSpace($env:GEMINI_API_KEY) -and (Test-Path -LiteralPath $LocalApiKeyFile)) {
+    try {
+      $kObj = (Get-Content -LiteralPath $LocalApiKeyFile -Raw -Encoding UTF8) | ConvertFrom-Json
+      if ($kObj -and -not [string]::IsNullOrWhiteSpace($kObj.apiKey)) {
+        $env:GEMINI_API_KEY = ([string]$kObj.apiKey).Trim()
+      }
+    } catch {}
   }
 
   $BaseVariant = if ($Model -match '^[^/]+/(.+)$') { $Matches[1] } else { "gemini-4-neon#high" }

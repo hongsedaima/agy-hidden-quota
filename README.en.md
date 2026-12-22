@@ -1,61 +1,45 @@
-# Antigravity Hidden Quota Switch (`agy-hidden-quota`)
+# AGY Hidden Quota Switch
 
-> **[简体中文](./README.md)** · **Windows & macOS** · 100% Official Google Benefits, zero ToS risk
+> **[简体中文](./README.md)** · **Windows & macOS** · Unlock official Google AI Ultra / Pro quotas beyond your built-in Antigravity (AGY) plan
 
----
+| Resource Pool | Google AI Ultra | Google AI Pro | Setup Method |
+| :--- | :---: | :---: | :--- |
+| **Third-Party Agent Direct** *([ai.dev/connect](https://ai.dev/connect))* | ✅ Available | — | Bind 3P Agent *(OpenCode / OpenClaw / fx / Pi / omp / Hermes / Amp)* |
+| **API Key Credit Pool** *([Developer Program](https://developers.google.com/program/my-benefits))* | ✅ \$40 or \$100/mo | ✅ \$10/mo | Paste AI Studio API Key directly in Web Console |
+| **AGY Native Quota** | ✅ Available | ✅ Available | Built-in (live 5-hour & weekly remaining % shown in UI) |
 
-## 1. What It Is
+## 1. One-Click Setup
 
-A local visual switchboard and automated multi-pool quota relay for **Google Antigravity (AGY)**.
-
-Subscribers of **Google AI Ultra** and **Google AI Pro** get two extra official Google compute pools on top of Antigravity's built-in limits:
-- **Pool 1 — Ultra Keyless Direct Pool** ([ai.dev/connect](https://ai.dev/connect)): A separate monthly Gemini 4 pool shared across 7 partner coding agents (zero impact on your AGY weekly limit).
-- **Pool 2 — Monthly Developer Cloud Credits** ([Google Developer Program](https://developers.google.com/program/my-benefits)): **\$100/mo** (Ultra) or **\$40/mo** (Pro) redeemable via an AI Studio API Key.
-
-**Paste one prompt into Antigravity** to set everything up and launch the local Web Console:
+Paste this prompt into **Antigravity (AGY)** to auto-configure everything and open the local Web Console:
 
 ```text
-Please install and configure https://github.com/hongsedaima/agy-hidden-quota : follow AGENT_INSTALL.md for my OS (Windows/macOS), and launch the local Web configuration UI so I can toggle and reorder my quota pools.
+Please install and enable https://github.com/hongsedaima/agy-hidden-quota by following AGENT_INSTALL.md for my OS, and open the local visual configuration web page.
 ```
 
-Open the local Web Console anytime with one command:
+Reopen the Web Console anytime:
 ```bash
 python3 ~/.agents/skills/opencode-neon-dispatch/scripts/config_server.py --open
 ```
 
----
+## 2. Local Web Console
 
-## 2. Core Highlights & Notes
+**① Drag-and-Drop Quota Order & Live AGY Balance** (higher pools run first; zero-interruption fallback when empty, interactive terminal tab on 7-day OAuth expiry, and 5-second countdown auto-closing task tabs)
 
-### Why Use It
-- **Minimalist Bilingual Web Console (`中文 / EN` 1-Click Toggle)**:
-  - **Quota Order**: Drag-and-drop to reorder Third-Party Agent Direct, API Key Credit Pool, and AGY Native Quota (displays live 5-hour & weekly remaining quota %) — changes take effect on the very next turn.
-  - **3P Agents**: Pick any of the 7 official agents to one-click install or copy login commands for **Windows & macOS**.
-  - **Usage & Guide**: Clean dual-pool historical token stats (with expandable Ultra Direct vs. API Credits breakdown) plus a concise Ultra (3 pools) vs. Pro (2 pools) comparison table.
-- **Auto-Closing Multi-Tab Live Board**: Concurrent sessions run in isolated tabs inside one terminal window; each tab auto-closes when its task completes, and the last finishing tab closes the board window cleanly.
-- **Zero-Interruption Relay + Explicit 7-Day Login Expiry Popup**: Seamlessly switches to the next pool when empty, while popping up an explicit desktop alert whenever 7-day OAuth needs a quick browser re-login.
+![Quota Order](./docs/images/en-order.png)
 
-### Notes
-- **Pool 1 (`ai.dev/connect`)** is available to personal **Google AI Ultra** (`@gmail.com`) accounts (pilot currently runs through `2027-01-09`). **Google AI Pro** users use **Pool 2 (\$40/mo API credits)** + **AGY Native**.
-- Third-party direct integrations follow standard unpaid API data terms; route confidential or secret-bearing code directly to AGY Native.
+**② 7 Official Partner Agents — 1-Click Install & Login** (Windows & macOS)
 
----
+![Third-Party Agents](./docs/images/en-agents.png)
 
-## 3. Supported Agents & Login Commands
+**③ Bonus Quota Token Usage Breakdown**
 
-All 7 official `ai.dev/connect` agents can be installed and authenticated from Menu 2 of the Web Console, or via CLI:
+![Bonus Quota Usage](./docs/images/en-usage.png)
 
-| # | Agent | Google AI Ultra: Keyless Login (Pool 1) | Pro / Ultra: API Key Setup (Pool 2) |
-| :-: | :--- | :--- | :--- |
-| **1** | **OpenCode** *(Recommended)* | `opencode auth login --standalone google-ai-plan` | `opencode auth login --standalone google` |
-| **2** | **OpenClaw** | `openclaw models auth login --provider google --set-default` | `openclaw onboard --auth-choice gemini-api-key` |
-| **3** | **fx** *(Vercel)* | `fx login google` | `fx login google --api-key` |
-| **4** | **Pi** *(`pi.dev`)* | `pi auth login google-ai-ultra` | Run `pi` -> `/login` -> `Gemini API key` |
-| **5** | **omp** *(Oh My Pi)* | `omp auth-broker login google` | Run `omp` -> `/login` -> `Gemini API key` |
-| **6** | **Hermes Agent** | `hermes login --provider google --auth-type ultra` | `hermes model` -> `Google -> Gemini API key` |
-| **7** | **Amp** | `amp auth login` | Configure `GEMINI_API_KEY` in `amp` |
+## 3. Notes
 
----
+- **Third-Party Agent Direct** applies to personal Google AI Ultra (`@gmail.com`) accounts and renews via a 3-second browser sign-in every 7 days.
+- **Overage Protection**: Before enabling the API Key pool, set your [AI Studio Monthly Spend Cap](https://aistudio.google.com/spend) at or below your monthly promotional credit.
+- Keep confidential or secret-bearing code routed to **AGY Native Quota**.
 
 ## License
 

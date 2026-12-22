@@ -1,64 +1,45 @@
-# AGY隐藏额度开关 · Antigravity Hidden Quota Switch
+# AGY 隐藏额度开关 · Antigravity Hidden Quota Switch
 
-> **[English](./README.en.md)** · 支持 **Windows & macOS** · 100% Google 官方合规权益，零封号风险
+> **[English](./README.en.md)** · 支持 **Windows & macOS** · 挖掘 Google AI Ultra / Pro 套餐在 AGY 之外的官方隐藏额度
 
----
+| 资源池 | Google AI Ultra | Google AI Pro | 配置方法 |
+| :--- | :---: | :---: | :--- |
+| **第三方Agent直连** *([ai.dev/connect](https://ai.dev/connect))* | ✅ 可用 | — | 绑定第三方 Agent *(OpenCode / OpenClaw / fx / Pi / omp / Hermes / Amp)* |
+| **API Key 赠金池** *([Developer Program](https://developers.google.com/program/my-benefits))* | ✅ \$40 或 \$100/月 | ✅ \$10/月 | 在本地网页直接粘贴 AI Studio API Key |
+| **AGY 自有额度** | ✅ 可用 | ✅ 可用 | 客户端自带（网页实时显示 5 小时与本周余量） |
 
-## 1. 它是什么
+## 1. 一键安装与启动
 
-一个给 **Google Antigravity (AGY)** 搭配的**多额度池可视化开关与自动接力器**。
-
-凡是订阅了 **Google AI Ultra** 或 **Google AI Pro** 的用户，除了 AGY 自带额度外，Google 官方其实还额外送了两池独立算力：
-- **Ultra 专属免 Key 直连池**（[ai.dev/connect](https://ai.dev/connect)：给 7 款第三方 Agent 单独开的月度满血池，完全不扣 AGY 额度）
-- **每月开发者云赠金池**（[Google Developer Program](https://developers.google.com/program/my-benefits)：Ultra 每月 **\$100** / Pro 每月 **\$40**，通过 AI Studio API Key 抵扣）
-
-**只需把下面这段话复制给你的 AGY**，它就会自动装好全套策略并打开本地可视化配置网页：
+直接把下面这句话复制给你的 **Antigravity (AGY)**，自动完成配置并打开可视化控制台：
 
 ```text
-请帮我安装并启用 https://github.com/hongsedaima/agy-hidden-quota ：读取仓库中的 AGENT_INSTALL.md 自动完成本机（Windows/macOS）配置，并启动打开本地可视化配置页让我自选资源池开关与先后顺序。
+请帮我安装并启用 https://github.com/hongsedaima/agy-hidden-quota ：读取仓库中的 AGENT_INSTALL.md 完成本机配置，并打开本地可视化配置网页。
 ```
 
-日常随时想调开关或查账单，只需让 AGY（或自己在终端）跑一句：
+日常随时打开配置网页：
 ```bash
 python3 ~/.agents/skills/opencode-neon-dispatch/scripts/config_server.py --open
 ```
-*(Windows 直接运行 `python "$HOME/.agents/skills/opencode-neon-dispatch/scripts/config_server.py" --open`)*
 
----
+## 2. 本地可视化控制台
 
-## 2. 核心产品亮点与注意事项
+**① 拖动排顺序 & 实时余量**（排前面的优先调用；外部池耗尽或 7 天登录到期时 0 打断无缝接力，并自动弹终端重登提示；任务结束倒数 5 秒自动关标签）
 
-### 核心价值
-- **极简中英双语网页控制台（右上角一键切换 `中文 / EN`）**：
-  - **额度顺序**：纯拖拽调整「第三方Agent直连」「API Key 赠金池」「AGY 自有额度（实时读取并显示 5 小时与本周剩余百分比）」出场顺序，保存后下一轮立即生效。
-  - **第三方Agent**：点选任一官方支持工具，自适应 **Windows / macOS** 一键拉起终端安装或复制登录指令。
-  - **用量统计 & 使用说明**：双池历史 Token 消耗汇总（展开明细区分 Ultra 直连与 API 赠金），内置 Ultra（3 池）/ Pro（2 池）对照说明表。
-- **单窗口多标签实时看板（用完即关，不留残窗）**：多会话并跑固定在同一个终端窗口分独立标签页显示纯白话进度；**单个任务做完自动关闭自身标签页，最后一个任务做完自动关闭整个看板窗口**。
-- **0 打断无缝接力 + 登录到期显性提醒**：外部池用光时自动切到下一顺位不中断干活；遇到 7 天 OAuth 登录到期时，**边无缝接力边弹出桌面置顶提醒**，绝不让你在不知情下白烧自有额度。
-- **每月到账定时巡检**：额度刷新时自动桌面弹窗通知，且内置「保护自费预存余额」开关防误扣零钱。
+![额度顺序与实时余量](./docs/images/zh-order.png)
 
-### 注意事项
-- **7 大 Agent 免 Key 直连池**官方仅限个人版 **Google AI Ultra**（`@gmail.com`，当前试点期至 `2027-01-09`）；**Google AI Pro** 用户请直接在配置页开启「API Key 池」使用每月 \$40 赠金。
-- 第三方直连通道遵循 Google 标准免费服务数据条款，涉及核心商业机密或生产密钥的代码请直接排给 AGY 自有套餐处理。
-- Google 第三方 OAuth 登录每 **7 天**需重登一次（耗时约 5 秒），收到弹窗提醒时在配置页复制登录命令跑一下即可。
+**② 7 大官方第三方 Agent 一键安装与登录复制**（自适应 Windows / macOS）
 
----
+![第三方Agent安装与登录](./docs/images/zh-agents.png)
 
-## 3. 支持哪些工具 & 每一种怎么操作
+**③ 免费薅到的隐藏额度 Token 消耗统计**
 
-Google 官方 `ai.dev/connect` 共支持以下 **7 款第三方编程 Agent**（搭配 AGY 后台自动化最推荐 **OpenCode**）。所有工具均可直接在**本地配置网页第 2 个菜单**点「⚡ 一键安装」和「复制登录」；命令行手动操作如下：
+![隐藏额度用量统计](./docs/images/zh-usage.png)
 
-| # | 工具名称 | Ultra 免 Key 直连登录命令（池子 ①） | Pro / Ultra 赠金 API Key 登录（池子 ②） |
-| :-: | :--- | :--- | :--- |
-| **1** | **OpenCode** *(推荐)* | `opencode auth login --standalone google-ai-plan` | `opencode auth login --standalone google` |
-| **2** | **OpenClaw** | `openclaw models auth login --provider google --set-default` | `openclaw onboard --auth-choice gemini-api-key` |
-| **3** | **fx** *(Vercel)* | `fx login google` | `fx login google --api-key` |
-| **4** | **Pi** *(`pi.dev`)* | `pi auth login google-ai-ultra` | 启动 `pi` 输入 `/login` 选 `Gemini API key` |
-| **5** | **omp** *(Oh My Pi)* | `omp auth-broker login google` | 启动 `omp` 输入 `/login` 选 `Gemini API key` |
-| **6** | **Hermes Agent** | `hermes login --provider google --auth-type ultra` | 运行 `hermes model` 选 `Google -> Gemini API key` |
-| **7** | **Amp** | `amp auth login` | 在 `amp` 设置或环境变量配置 `GEMINI_API_KEY` |
+## 3. 注意事项
 
----
+- **免 Key 直连池**目前仅支持个人版 Google AI Ultra（`@gmail.com`），每 7 天按终端自动弹出的命令点一次浏览器续期即可。
+- **API Key 防超支**：Google 接口不开放赠金余额查询，启用 API Key 前请在 [AI Studio Spend](https://aistudio.google.com/spend) 将月度消费封顶设为不超过当月赠金额度。
+- 涉及核心商业机密或生产密钥的代码，请将 `AGY 自有额度` 拖到前面处理。
 
 ## License
 

@@ -7,6 +7,13 @@ BRIEF_PATH="${2:-temp/opencode-brief.md}"
 STAGE_TITLE="${3:-执行任务与自测校验}"
 
 POLICY_FILE="${HOME}/.config/agy-hidden-quota/routing-policy.json"
+API_KEY_FILE="${HOME}/.config/agy-hidden-quota/api-key.json"
+if [[ -z "${GEMINI_API_KEY:-}" && -f "$API_KEY_FILE" ]] && command -v python3 >/dev/null 2>&1; then
+  LOADED_KEY="$(python3 -c 'import json,sys; print((json.load(open(sys.argv[1],encoding="utf-8")).get("apiKey") or "").strip())' "$API_KEY_FILE" 2>/dev/null || true)"
+  if [[ -n "$LOADED_KEY" ]]; then
+    export GEMINI_API_KEY="$LOADED_KEY"
+  fi
+fi
 MODELS=()
 if [[ -f "$POLICY_FILE" ]] && command -v python3 >/dev/null 2>&1; then
   while IFS= read -r line; do
