@@ -39,7 +39,6 @@ python3 ~/.agents/skills/opencode-neon-dispatch/scripts/config_server.py --open
 
 - **Third-Party Agent Direct** applies to personal Google AI Ultra (`@gmail.com`) accounts (official 30-day pilot runs through **Jan 9, 2027**) and renews via a 3-second browser sign-in every 7 days; live status (*Available / No Quota / Auth Expired / Discontinued*) is shown directly in the Web Console.
 - **Overage Protection**: Before enabling the API Key pool, set your [AI Studio Monthly Spend Cap](https://aistudio.google.com/spend) at or below your monthly promotional credit.
-- Keep confidential or secret-bearing code routed to **AGY Native Quota**.
 
 ## License
 

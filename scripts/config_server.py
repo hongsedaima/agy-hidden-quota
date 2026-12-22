@@ -1343,6 +1343,19 @@ HTML_PAGE = r"""<!DOCTYPE html>
     padding: 0 16px;
   }
 
+  html.clean-shot, html.clean-shot body {
+    overflow: hidden !important;
+    scrollbar-width: none !important;
+  }
+  html.clean-shot::-webkit-scrollbar, html.clean-shot body::-webkit-scrollbar {
+    display: none !important;
+    width: 0 !important;
+    height: 0 !important;
+  }
+  html.clean-shot .wrap {
+    margin: 22px auto;
+  }
+
   /* Row 1: Brand Title on Left + Language Toggle on Far Right */
   .title-row {
     display: flex;
@@ -3161,9 +3174,17 @@ HTML_PAGE = r"""<!DOCTYPE html>
     const _qs = new URLSearchParams(window.location.search);
     const _hd = Number(_qs.get("hidpi") || "0");
     if (_hd >= 1.1 && _hd <= 4) { document.documentElement.style.zoom = String(_hd); }
-    if (_qs.get("hide_footer") === "1") { document.getElementById("starFooter").style.display = "none"; }
+    if (_qs.get("hide_footer") === "1") {
+      document.documentElement.classList.add("clean-shot");
+      document.getElementById("starFooter").style.display = "none";
+    }
     try { localStorage.removeItem("agy_quota_lang"); } catch (_) {}
-    setLang(detectBrowserLang(), false);
+    const _qLang = _qs.get("lang");
+    if (_qLang === "zh" || _qLang === "en") {
+      setLang(_qLang, true);
+    } else {
+      setLang(detectBrowserLang(), false);
+    }
 
     const [p, a] = await Promise.all([fetch("/api/policy"), fetch("/api/agents")]);
     state = (await p.json()).policy;
@@ -3175,6 +3196,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
     document.getElementById("osWin").classList.toggle("active", curOs === "win");
     document.getElementById("osMac").classList.toggle("active", curOs === "mac");
     renderAll();
+    const _qTab = _qs.get("tab");
+    if (_qTab === "guide" || _qTab === "priority" || _qTab === "agents" || _qTab === "tokens") {
+      switchTab(_qTab);
+    }
 
     loadThirdPartyModels(false);
     refreshUltraQuota(false);

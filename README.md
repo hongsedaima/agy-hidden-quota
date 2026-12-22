@@ -39,7 +39,6 @@ python3 ~/.agents/skills/opencode-neon-dispatch/scripts/config_server.py --open
 
 - **免 Key 直连池**目前仅支持个人版 Google AI Ultra（`@gmail.com`，官方 30 天试点截止至 **2027-01-09**），每 7 天按终端自动弹出的命令点一次浏览器续期；网页实时检测并显示“有额度 / 无额度 / 登录过期 / 通道已停用”。
 - **API Key 防超支**：Google 接口不开放赠金余额查询，启用 API Key 前请在 [AI Studio Spend](https://aistudio.google.com/spend) 将月度消费封顶设为不超过当月赠金额度。
-- 涉及核心商业机密或生产密钥的代码，请将 `AGY 自有额度` 拖到前面处理。
 
 ## License
 
