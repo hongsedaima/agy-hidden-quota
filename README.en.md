@@ -28,10 +28,10 @@ python3 ~/.agents/skills/opencode-neon-dispatch/scripts/config_server.py --open
 ## 2. Core Highlights & Notes
 
 ### Why Use It
-- **Minimalist Split-Menu Web Console**:
-  - **Quota Order & Switches**: Clean single-row drag-and-drop to reorder Ultra Plan, API Key Credits, and AGY Native Quota — changes take effect on the very next turn.
-  - **Agent Setup**: Pick any of the 7 official agents to one-click install or copy login commands for **macOS & Windows**.
-  - **Usage Summary & Official Links**: Clean dual-pool historical token stats plus a dedicated directory to check Pro/Ultra tier, claim credits, create keys, and set spend caps.
+- **Minimalist Bilingual Web Console (`中文 / EN` 1-Click Toggle)**:
+  - **Quota Order**: Drag-and-drop to reorder Third-Party Agent Direct, API Key Credit Pool, and AGY Native Quota (displays live 5-hour & weekly remaining quota %) — changes take effect on the very next turn.
+  - **3P Agents**: Pick any of the 7 official agents to one-click install or copy login commands for **Windows & macOS**.
+  - **Usage & Guide**: Clean dual-pool historical token stats (with expandable Ultra Direct vs. API Credits breakdown) plus a concise Ultra (3 pools) vs. Pro (2 pools) comparison table.
 - **Auto-Closing Multi-Tab Live Board**: Concurrent sessions run in isolated tabs inside one terminal window; each tab auto-closes when its task completes, and the last finishing tab closes the board window cleanly.
 - **Zero-Interruption Relay + Explicit 7-Day Login Expiry Popup**: Seamlessly switches to the next pool when empty, while popping up an explicit desktop alert whenever 7-day OAuth needs a quick browser re-login.
 

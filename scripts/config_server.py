@@ -16,6 +16,8 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import threading
+import time
 import urllib.request
 import webbrowser
 
@@ -660,6 +662,68 @@ def get_agents_catalog() -> dict:
     return {"hostOs": detect_host_os(), "agents": out}
 
 
+_AGY_USAGE_CACHE: dict = {"ts": 0.0, "data": None}
+_AGY_USAGE_LOCK = threading.Lock()
+
+
+def get_agy_quota_remaining(force_refresh: bool = False) -> dict:
+    """Read official `agy usage --json` CLI output for 5-hour and weekly remaining quota percentages."""
+    now = time.time()
+    if not force_refresh and _AGY_USAGE_CACHE["data"] is not None and (now - _AGY_USAGE_CACHE["ts"]) < 60:
+        return _AGY_USAGE_CACHE["data"]
+
+    with _AGY_USAGE_LOCK:
+        now = time.time()
+        if not force_refresh and _AGY_USAGE_CACHE["data"] is not None and (now - _AGY_USAGE_CACHE["ts"]) < 60:
+            return _AGY_USAGE_CACHE["data"]
+
+        agy_bin = shutil.which("agy") or shutil.which("agy.exe")
+        if not agy_bin:
+            res = {"available": False}
+            _AGY_USAGE_CACHE.update({"ts": now, "data": res})
+            return res
+
+        try:
+            proc = subprocess.run(
+                [agy_bin, "usage", "--json"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="ignore",
+                timeout=12,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                payload = json.loads(proc.stdout.strip())
+                groups = (((payload.get("command") or {}).get("data") or {}).get("groups") or [])
+                pct_5h = None
+                pct_week = None
+                for g in groups:
+                    g_name = str(g.get("name") or "").lower()
+                    if "gemini" in g_name or pct_5h is None:
+                        for b in (g.get("buckets") or []):
+                            win = str(b.get("window") or "").lower()
+                            bid = str(b.get("id") or "").lower()
+                            frac = b.get("remaining_fraction")
+                            if isinstance(frac, (int, float)):
+                                pct = int(round(max(0.0, min(1.0, float(frac))) * 100))
+                                if win == "5h" or "5h" in bid:
+                                    pct_5h = pct
+                                elif win == "weekly" or "weekly" in bid:
+                                    pct_week = pct
+                        if "gemini" in g_name and (pct_5h is not None or pct_week is not None):
+                            break
+                if pct_5h is not None and pct_week is not None:
+                    res = {"available": True, "fiveHourPct": pct_5h, "weeklyPct": pct_week}
+                    _AGY_USAGE_CACHE.update({"ts": time.time(), "data": res})
+                    return res
+        except Exception:
+            pass
+
+        res = {"available": False}
+        _AGY_USAGE_CACHE.update({"ts": time.time(), "data": res})
+        return res
+
+
 HTML_PAGE = r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -694,24 +758,33 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   .wrap {
-    max-width: 640px;
-    margin: 44px auto;
+    max-width: 680px;
+    margin: 40px auto;
     padding: 0 16px;
   }
 
-  /* Minimal Top Segmented Menu */
+  /* Header: Brand + Menu + Top-Right Language Switcher */
   .top-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 20px;
+    gap: 10px;
+    margin-bottom: 22px;
+    flex-wrap: wrap;
   }
 
   .brand {
     font-size: 15px;
     font-weight: 750;
     letter-spacing: -0.01em;
+    white-space: nowrap;
+  }
+
+  .top-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
   }
 
   .nav {
@@ -728,10 +801,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
     color: var(--ink-2);
     font-size: 13px;
     font-weight: 650;
-    padding: 6px 14px;
+    padding: 6px 12px;
     border-radius: 8px;
     cursor: pointer;
     transition: all 0.12s;
+    white-space: nowrap;
   }
 
   .nav-btn:hover { color: var(--ink); }
@@ -741,10 +815,41 @@ HTML_PAGE = r"""<!DOCTYPE html>
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
   }
 
+  .lang-switch {
+    display: inline-flex;
+    background: var(--subtle);
+    padding: 2px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+  }
+
+  .lang-btn {
+    border: none;
+    background: transparent;
+    color: var(--ink-2);
+    font-size: 12px;
+    font-weight: 680;
+    padding: 4px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  .lang-btn.active {
+    background: var(--card);
+    color: var(--blue);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  }
+
   .panel { display: none; }
   .panel.active { display: block; }
 
-  /* Menu 1: 3 Ultra-Clean Draggable Rows */
+  /* Menu 1: Drag Hint + 3 Draggable Rows (No Up/Down Arrows) */
+  .drag-tip {
+    font-size: 13px;
+    color: var(--ink-2);
+    margin: 0 0 12px 2px;
+  }
+
   .pool-list {
     display: flex;
     flex-direction: column;
@@ -755,11 +860,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
     background: var(--card);
     border: 1px solid var(--line);
     border-radius: var(--radius);
-    transition: border-color 0.12s, opacity 0.12s;
+    cursor: grab;
+    transition: border-color 0.12s, opacity 0.12s, box-shadow 0.12s;
   }
 
+  .pool-item:active { cursor: grabbing; }
   .pool-item.off { opacity: 0.6; }
-  .pool-item.drag-over { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1); }
+  .pool-item.drag-over { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); }
 
   .pool-bar {
     display: flex;
@@ -774,10 +881,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
     align-items: center;
     gap: 10px;
     min-width: 0;
+    flex-wrap: wrap;
   }
 
   .grip {
-    cursor: grab;
     user-select: none;
     color: var(--muted);
     font-size: 15px;
@@ -805,6 +912,15 @@ HTML_PAGE = r"""<!DOCTYPE html>
     font-weight: 680;
   }
 
+  .quota-badge {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--blue);
+    background: var(--blue-soft);
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+
   .pool-note {
     font-size: 11.5px;
     color: var(--muted);
@@ -830,20 +946,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   .quiet-link:hover, .quiet-btn:hover { background: var(--subtle); color: var(--blue); }
-
-  .arr-group { display: inline-flex; gap: 2px; }
-  .arr-btn {
-    border: none;
-    background: transparent;
-    color: var(--muted);
-    width: 22px;
-    height: 22px;
-    border-radius: 5px;
-    cursor: pointer;
-    font-size: 12px;
-  }
-  .arr-btn:hover:not(:disabled) { background: var(--subtle); color: var(--ink); }
-  .arr-btn:disabled { opacity: 0.25; cursor: default; }
 
   .switch {
     position: relative;
@@ -884,13 +986,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
     cursor: default;
   }
 
-  /* Progressive Drawer (API Key only) */
   .drawer {
     display: none;
     padding: 10px 16px 12px 46px;
     border-top: 1px solid var(--subtle);
     font-size: 12.5px;
     color: var(--ink-2);
+    cursor: default;
   }
 
   .drawer.open { display: block; }
@@ -930,6 +1032,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .status-msg {
     font-size: 12.5px;
     color: var(--ink-2);
+    margin-left: 6px;
   }
 
   .btn-save {
@@ -946,17 +1049,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .btn-save.clean { background: var(--subtle); color: var(--muted); }
   .btn-save.saved { background: var(--green); color: #FFF; }
 
-  /* Menu 2: 7 Pills + 1 Clean Card */
-  .sub-bar {
+  /* Menu 2: 7 Agent Pills + Spacious Gap + OS Row + Single Card */
+  .pills {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 12px;
     flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 20px;
   }
-
-  .pills { display: flex; flex-wrap: wrap; gap: 6px; }
 
   .pill {
     border: 1px solid var(--line);
@@ -964,7 +1063,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     color: var(--ink-2);
     font-size: 12.5px;
     font-weight: 650;
-    padding: 5px 11px;
+    padding: 6px 12px;
     border-radius: 999px;
     cursor: pointer;
     display: inline-flex;
@@ -975,21 +1074,34 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .pill.active { background: var(--ink); color: #FFF; border-color: var(--ink); }
   .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
 
+  .os-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+
+  .os-label {
+    font-size: 12.5px;
+    color: var(--ink-2);
+    font-weight: 600;
+  }
+
   .mini-seg {
     display: inline-flex;
     background: var(--subtle);
-    padding: 2px;
-    border-radius: 7px;
+    padding: 3px;
+    border-radius: 8px;
   }
 
   .mini-seg button {
     border: none;
     background: transparent;
     color: var(--ink-2);
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 650;
-    padding: 4px 9px;
-    border-radius: 5px;
+    padding: 4px 11px;
+    border-radius: 6px;
     cursor: pointer;
   }
 
@@ -1022,7 +1134,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     font-size: 12px;
     color: var(--ink-2);
     font-weight: 650;
-    margin-bottom: 5px;
+    margin-bottom: 6px;
   }
 
   .cmd-row {
@@ -1057,7 +1169,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .act-btn.blue { background: var(--blue); border-color: var(--blue); color: #FFF; }
   .act-btn.done { background: var(--green-soft); border-color: #6EE7B7; color: var(--green); }
 
-  /* Menu 3: 3 Numbers + Progressive Rows */
+  /* Menu 3: Usage Stats */
   .stats {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
@@ -1101,11 +1213,57 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   .u-more.open { display: block; }
 
-  @media (max-width: 560px) {
+  /* Menu 4: Clean Guide */
+  .guide-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 18px 20px;
+  }
+
+  .guide-sec { margin-bottom: 18px; }
+  .guide-sec:last-child { margin-bottom: 0; }
+
+  .guide-h {
+    font-size: 14px;
+    font-weight: 750;
+    margin: 0 0 6px;
+    color: var(--ink);
+  }
+
+  .guide-p {
+    margin: 0;
+    font-size: 13.5px;
+    color: var(--ink-2);
+    line-height: 1.6;
+  }
+
+  .guide-table-wrap { overflow-x: auto; margin-top: 8px; }
+
+  .guide-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+
+  .guide-table th, .guide-table td {
+    border: 1px solid var(--line);
+    padding: 8px 11px;
+    text-align: left;
+  }
+
+  .guide-table th {
+    background: var(--bg);
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  @media (max-width: 600px) {
     .wrap { margin: 18px auto; }
-    .top-bar { flex-direction: column; align-items: stretch; }
-    .nav { width: 100%; }
-    .nav-btn { flex: 1; text-align: center; }
+    .top-bar { align-items: center; }
+    .top-right { width: 100%; justify-content: space-between; }
+    .nav { flex: 1; overflow-x: auto; }
+    .nav-btn { flex: 1; text-align: center; padding: 6px 8px; font-size: 12px; }
     .stats { grid-template-columns: 1fr; }
     .drawer { padding-left: 16px; }
   }
@@ -1114,30 +1272,39 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <body>
   <div class="wrap">
     <header class="top-bar">
-      <div class="brand">⚡ AGY 额度开关</div>
-      <nav class="nav" role="tablist">
-        <button type="button" class="nav-btn active" data-tab="priority" data-testid="nav-tab-priority" role="tab">额度顺序</button>
-        <button type="button" class="nav-btn" data-tab="agents" data-testid="nav-tab-agents" role="tab">工具登录</button>
-        <button type="button" class="nav-btn" data-tab="tokens" data-testid="nav-tab-tokens" role="tab">用量统计</button>
-      </nav>
+      <div class="brand" id="brandTitle">⚡ AGY 额度开关</div>
+      <div class="top-right">
+        <nav class="nav" role="tablist">
+          <button type="button" class="nav-btn active" data-tab="priority" data-testid="nav-tab-priority" role="tab"></button>
+          <button type="button" class="nav-btn" data-tab="agents" data-testid="nav-tab-agents" role="tab"></button>
+          <button type="button" class="nav-btn" data-tab="tokens" data-testid="nav-tab-tokens" role="tab"></button>
+          <button type="button" class="nav-btn" data-tab="guide" data-testid="nav-tab-guide" role="tab"></button>
+        </nav>
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn active" id="langZh" data-testid="lang-zh">中文</button>
+          <button type="button" class="lang-btn" id="langEn" data-testid="lang-en">EN</button>
+        </div>
+      </div>
     </header>
 
-    <!-- MENU 1: Priority & Switches -->
+    <!-- MENU 1: Quota Order -->
     <section id="panel-priority" class="panel active">
+      <p class="drag-tip" id="dragTip" data-testid="drag-tip"></p>
       <div class="pool-list" id="poolList" data-testid="pool-card-list"></div>
       <div class="foot-actions">
         <div>
-          <button type="button" class="quiet-btn" id="resetBtn" data-testid="reset-default-btn">恢复默认</button>
+          <button type="button" class="quiet-btn" id="resetBtn" data-testid="reset-default-btn"></button>
           <span class="status-msg" id="statusMsg" data-testid="status-toast"></span>
         </div>
-        <button type="button" class="btn-save clean" id="saveBtn" data-testid="save-policy-btn">已生效</button>
+        <button type="button" class="btn-save clean" id="saveBtn" data-testid="save-policy-btn"></button>
       </div>
     </section>
 
-    <!-- MENU 2: Single Selected Agent -->
+    <!-- MENU 2: Third-Party Agents -->
     <section id="panel-agents" class="panel">
-      <div class="sub-bar">
-        <div class="pills" id="agentPills"></div>
+      <div class="pills" id="agentPills" data-testid="agent-pills"></div>
+      <div class="os-row" id="osRow" data-testid="os-row">
+        <span class="os-label" id="osLabel"></span>
         <div class="mini-seg">
           <button type="button" id="osWin" data-testid="os-btn-win">Windows</button>
           <button type="button" id="osMac" data-testid="os-btn-mac">macOS</button>
@@ -1146,22 +1313,219 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <div id="agentStage" data-testid="agents-grid"></div>
     </section>
 
-    <!-- MENU 3: Dual-Pool Tokens -->
+    <!-- MENU 3: Usage Stats -->
     <section id="panel-tokens" class="panel">
       <div class="stats" id="kpiGrid" data-testid="token-kpi-grid"></div>
       <div id="usageList" data-testid="used-agents-ledger-list"></div>
     </section>
+
+    <!-- MENU 4: Guide -->
+    <section id="panel-guide" class="panel" data-testid="panel-guide">
+      <div class="guide-card" id="guideContent"></div>
+    </section>
   </div>
 
 <script>
-  const NAMES = {
-    ultra_plan: "Ultra 免 Key 直连",
-    api_key: "API Key 赠金池",
-    agy_native: "AGY 自有额度"
+  const I18N = {
+    zh: {
+      brand: "⚡ AGY 额度开关",
+      tabs: { priority: "额度顺序", agents: "第三方Agent", tokens: "用量统计", guide: "使用说明" },
+      dragTip: "上下拖动对资源池进行排序，排在上面的资源优先使用。",
+      pools: {
+        ultra_plan: "第三方Agent直连",
+        api_key: "API Key 赠金池",
+        agy_native: "AGY 自有额度"
+      },
+      agyAvail: (h, w) => `可用：5小时${h}%、本周${w}%`,
+      holdNote: "排在 AGY 后·留存不用",
+      checkTier: "查档位 ↗",
+      settings: "设置",
+      alwaysOn: "常驻",
+      prepayGuard: "赠金为 $0 时禁扣自费余额",
+      claimCredits: "领赠金 ↗",
+      getApiKey: "拿 API Key ↗",
+      setCap: "设消费封顶 ↗",
+      checkBal: "查余额 ↗",
+      reset: "恢复默认",
+      save: "保存",
+      active: "已生效",
+      saving: "保存中",
+      saved: "✓ 已生效",
+      saveFail: "保存失败",
+      clickSaveHint: "点右侧保存生效",
+      osLabel: "命令行系统",
+      installed: "已安装",
+      website: "官网 ↗",
+      stepInstall: "1. 安装",
+      stepLogin: "2. 登录",
+      ultraKeyless: "Ultra 免 Key",
+      apiKeyMode: "API Key",
+      copy: "复制",
+      copied: "已复制",
+      installBtn: "安装",
+      starting: "启动中",
+      started: "已启动",
+      copyFallback: "请复制",
+      kpiTotal: "合计",
+      kpiAgent: "第三方Agent",
+      kpiApi: "API 赠金",
+      sessions: "会话",
+      deducted: "抵扣",
+      details: "明细",
+      detailUltra: "Ultra 直连",
+      detailApi: "API 赠金",
+      inTok: "输入",
+      outTok: "输出",
+      cacheTok: "缓存",
+      guideHtml: `
+        <div class="guide-sec">
+          <h2 class="guide-h">1. 能干什么</h2>
+          <p class="guide-p">挖掘出自己 AGY 套餐额度之外的隐藏额度。</p>
+        </div>
+        <div class="guide-sec">
+          <h2 class="guide-h">2. 有哪些额度</h2>
+          <div class="guide-table-wrap">
+            <table class="guide-table">
+              <thead>
+                <tr>
+                  <th>资源池</th>
+                  <th>Google AI Ultra（可用 3 个）</th>
+                  <th>Google AI Pro（可用 2 个）</th>
+                  <th>配置方法</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>第三方Agent直连</strong></td>
+                  <td>✅ 可用</td>
+                  <td>—</td>
+                  <td><strong>绑定第三方Agent</strong></td>
+                </tr>
+                <tr>
+                  <td><strong>API Key 赠金池</strong></td>
+                  <td>✅ 可用（$100/月）</td>
+                  <td>✅ 可用（$40/月）</td>
+                  <td><strong>绑定API KEY</strong></td>
+                </tr>
+                <tr>
+                  <td><strong>AGY 自有额度</strong></td>
+                  <td>✅ 可用</td>
+                  <td>✅ 可用</td>
+                  <td>客户端自带</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="guide-sec">
+          <h2 class="guide-h">3. 怎么用</h2>
+          <p class="guide-p">领取资源（人工） → 配置绑定 → 拖动排序，Agent 自动调用。</p>
+        </div>
+      `
+    },
+    en: {
+      brand: "⚡ AGY Quota Switch",
+      tabs: { priority: "Quota Order", agents: "3P Agents", tokens: "Usage", guide: "Guide" },
+      dragTip: "Drag up or down to reorder resource pools. Higher pools are used first.",
+      pools: {
+        ultra_plan: "Third-Party Agent Direct",
+        api_key: "API Key Credit Pool",
+        agy_native: "AGY Native Quota"
+      },
+      agyAvail: (h, w) => `Available: 5h ${h}%, Weekly ${w}%`,
+      holdNote: "Below AGY · Preserved",
+      checkTier: "Check Tier ↗",
+      settings: "Options",
+      alwaysOn: "Always On",
+      prepayGuard: "Block Prepay cash when promotional credit hits $0",
+      claimCredits: "Claim Credits ↗",
+      getApiKey: "Get API Key ↗",
+      setCap: "Set Spend Cap ↗",
+      checkBal: "Check Balance ↗",
+      reset: "Reset",
+      save: "Save",
+      active: "Active",
+      saving: "Saving",
+      saved: "✓ Saved",
+      saveFail: "Save failed",
+      clickSaveHint: "Click Save to apply",
+      osLabel: "Terminal OS",
+      installed: "Installed",
+      website: "Website ↗",
+      stepInstall: "1. Install",
+      stepLogin: "2. Sign In",
+      ultraKeyless: "Ultra Keyless",
+      apiKeyMode: "API Key",
+      copy: "Copy",
+      copied: "Copied",
+      installBtn: "Install",
+      starting: "Starting",
+      started: "Launched",
+      copyFallback: "Copy cmd",
+      kpiTotal: "Total",
+      kpiAgent: "Third-Party Agent",
+      kpiApi: "API Credits",
+      sessions: "sessions",
+      deducted: "Credits used",
+      details: "Details",
+      detailUltra: "Ultra Direct",
+      detailApi: "API Credits",
+      inTok: "In",
+      outTok: "Out",
+      cacheTok: "Cache",
+      guideHtml: `
+        <div class="guide-sec">
+          <h2 class="guide-h">1. What It Does</h2>
+          <p class="guide-p">Unlock hidden official quotas beyond your built-in AGY plan allowance.</p>
+        </div>
+        <div class="guide-sec">
+          <h2 class="guide-h">2. Available Quota Pools</h2>
+          <div class="guide-table-wrap">
+            <table class="guide-table">
+              <thead>
+                <tr>
+                  <th>Resource Pool</th>
+                  <th>Google AI Ultra (3 Pools)</th>
+                  <th>Google AI Pro (2 Pools)</th>
+                  <th>Method</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Third-Party Agent Direct</strong></td>
+                  <td>✅ Available</td>
+                  <td>—</td>
+                  <td><strong>Bind Third-Party Agent</strong></td>
+                </tr>
+                <tr>
+                  <td><strong>API Key Credit Pool</strong></td>
+                  <td>✅ Available ($100/mo)</td>
+                  <td>✅ Available ($40/mo)</td>
+                  <td><strong>Bind API KEY</strong></td>
+                </tr>
+                <tr>
+                  <td><strong>AGY Native Quota</strong></td>
+                  <td>✅ Available</td>
+                  <td>✅ Available</td>
+                  <td>Built-in</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="guide-sec">
+          <h2 class="guide-h">3. How to Use</h2>
+          <p class="guide-p">Claim resources (manual) → Configure &amp; bind → Drag to sort, and Agent calls automatically.</p>
+        </div>
+      `
+    }
   };
 
+  let lang = localStorage.getItem("agy_quota_lang") === "en" ? "en" : "zh";
   let state = { modelVariant: "gemini-4-neon#high", pools: [] };
+  let agyUsage = null;
   let dirty = false;
+  let statusKey = "";
   let apiDrawerOpen = false;
   let agents = [];
   let curAgentId = "opencode";
@@ -1171,8 +1535,16 @@ HTML_PAGE = r"""<!DOCTYPE html>
   let openUsage = {};
   let dragIdx = null;
 
+  function t() { return I18N[lang]; }
+
   function fmt(n) {
     const v = Number(n || 0);
+    if (lang === "en") {
+      if (v >= 1e9) return (v / 1e9).toFixed(2) + "B";
+      if (v >= 1e6) return (v / 1e6).toFixed(2) + "M";
+      if (v >= 1e3) return (v / 1e3).toFixed(1) + "K";
+      return v.toLocaleString("en-US");
+    }
     if (v >= 1e8) return (v / 1e8).toFixed(2) + " 亿";
     if (v >= 1e4) return (v / 1e4).toFixed(1) + " 万";
     return v.toLocaleString("zh-CN");
@@ -1182,13 +1554,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
     try {
       await navigator.clipboard.writeText(txt);
     } catch (_) {
-      const t = document.createElement("textarea");
-      t.value = txt; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove();
+      const ta = document.createElement("textarea");
+      ta.value = txt; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove();
     }
-    const old = btn.textContent;
     btn.classList.add("done");
-    btn.textContent = "已复制";
-    setTimeout(() => { btn.classList.remove("done"); btn.textContent = old; }, 1200);
+    btn.textContent = t().copied;
+    setTimeout(() => { btn.classList.remove("done"); btn.textContent = t().copy; }, 1200);
   }
 
   document.querySelectorAll(".nav-btn").forEach(b => {
@@ -1199,6 +1570,18 @@ HTML_PAGE = r"""<!DOCTYPE html>
       if (tab === "tokens" && !ledger) loadTokens();
     });
   });
+
+  function setLang(nextLang) {
+    lang = nextLang === "en" ? "en" : "zh";
+    localStorage.setItem("agy_quota_lang", lang);
+    document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
+    document.getElementById("langZh").classList.toggle("active", lang === "zh");
+    document.getElementById("langEn").classList.toggle("active", lang === "en");
+    renderAll();
+  }
+
+  document.getElementById("langZh").addEventListener("click", () => setLang("zh"));
+  document.getElementById("langEn").addEventListener("click", () => setLang("en"));
 
   function computeChain(pools) {
     let agySeen = false, n = 0;
@@ -1212,12 +1595,21 @@ HTML_PAGE = r"""<!DOCTYPE html>
     });
   }
 
-  function markDirty(flag, msg = "") {
+  function markDirty(flag, key = "") {
     dirty = flag;
+    statusKey = key;
+    syncSaveBar();
+  }
+
+  function syncSaveBar() {
+    const L = t();
     const btn = document.getElementById("saveBtn");
-    document.getElementById("statusMsg").textContent = msg;
-    btn.className = flag ? "btn-save" : "btn-save clean";
-    btn.textContent = flag ? "保存" : "已生效";
+    document.getElementById("resetBtn").textContent = L.reset;
+    document.getElementById("statusMsg").textContent = statusKey ? (L[statusKey] || "") : "";
+    if (!btn.classList.contains("saved")) {
+      btn.className = dirty ? "btn-save" : "btn-save clean";
+      btn.textContent = dirty ? L.save : L.active;
+    }
   }
 
   function move(from, to) {
@@ -1231,6 +1623,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   function renderPools() {
+    const L = t();
+    document.getElementById("dragTip").textContent = L.dragTip;
     const el = document.getElementById("poolList");
     el.innerHTML = "";
     const chain = computeChain(state.pools);
@@ -1239,46 +1633,61 @@ HTML_PAGE = r"""<!DOCTYPE html>
       const div = document.createElement("div");
       div.className = `pool-item ${item.mode === "off" ? "off" : ""}`;
       div.draggable = true;
+      div.setAttribute("data-pool-id", item.id);
       div.setAttribute("data-testid", `pool-card-${item.id}`);
 
-      div.addEventListener("dragstart", e => { dragIdx = idx; e.dataTransfer.setData("text/plain", String(idx)); });
+      div.addEventListener("dragstart", e => {
+        dragIdx = idx;
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", String(idx));
+        }
+      });
       div.addEventListener("dragover", e => { e.preventDefault(); div.classList.add("drag-over"); });
       div.addEventListener("dragleave", () => div.classList.remove("drag-over"));
       div.addEventListener("drop", e => {
         e.preventDefault();
         div.classList.remove("drag-over");
-        const from = dragIdx !== null ? dragIdx : Number(e.dataTransfer.getData("text/plain"));
+        const raw = e.dataTransfer ? e.dataTransfer.getData("text/plain") : "";
+        const from = dragIdx !== null ? dragIdx : Number(raw);
+        dragIdx = null;
         if (!Number.isNaN(from)) move(from, idx);
       });
+      div.addEventListener("dragend", () => { dragIdx = null; div.classList.remove("drag-over"); });
 
       const isAgy = item.id === "agy_native";
       const isApi = item.id === "api_key";
       const isUltra = item.id === "ultra_plan";
       const isOn = isAgy ? true : Boolean(item.enabled);
-      const note = item.mode === "hold" ? `<span class="pool-note">排在 AGY 后·留存不用</span>` : "";
+      const note = item.mode === "hold" ? `<span class="pool-note">${L.holdNote}</span>` : "";
+
+      let agyBadge = "";
+      if (isAgy && agyUsage && agyUsage.available) {
+        agyBadge = `<span class="quota-badge" data-testid="agy-quota-badge">${L.agyAvail(agyUsage.fiveHourPct, agyUsage.weeklyPct)}</span>`;
+      }
 
       let extraRight = "";
       if (isUltra) {
-        extraRight = `<a class="quiet-link" href="https://one.google.com/settings" target="_blank" rel="noopener noreferrer">查档位 ↗</a>`;
+        extraRight = `<a class="quiet-link" href="https://one.google.com/settings" target="_blank" rel="noopener noreferrer">${L.checkTier}</a>`;
       } else if (isApi) {
-        extraRight = `<button type="button" class="quiet-btn" data-act="drawer" data-testid="drawer-btn-api_key">设置 ${apiDrawerOpen ? "▴" : "▾"}</button>`;
+        extraRight = `<button type="button" class="quiet-btn" data-act="drawer" data-testid="drawer-btn-api_key">${L.settings} ${apiDrawerOpen ? "▴" : "▾"}</button>`;
       }
 
       const toggleHtml = isAgy
-        ? `<button type="button" class="always-tag" data-act="toggle" data-testid="toggle-agy_native" aria-pressed="true">常驻</button>`
+        ? `<button type="button" class="always-tag" data-act="toggle" data-testid="toggle-agy_native" aria-pressed="true">${L.alwaysOn}</button>`
         : `<button type="button" class="switch ${isOn ? "on" : ""}" data-act="toggle" data-testid="toggle-${item.id}" aria-pressed="${isOn}"></button>`;
 
       const drawerHtml = isApi ? `
-        <div class="drawer ${apiDrawerOpen ? "open" : ""}" data-testid="drawer-api_key">
+        <div class="drawer ${apiDrawerOpen ? "open" : ""}" data-testid="drawer-api_key" draggable="false">
           <label class="check-line">
             <input type="checkbox" data-testid="prepay-guard-checkbox" ${item.protectPrepayCash !== false ? "checked" : ""} />
-            <span>赠金为 $0 时禁扣自费余额</span>
+            <span>${L.prepayGuard}</span>
           </label>
           <div class="links-inline">
-            <a href="https://developers.google.com/program/my-benefits" target="_blank" rel="noopener noreferrer">领赠金 ↗</a>
-            <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener noreferrer">拿 API Key ↗</a>
-            <a href="https://aistudio.google.com/spend" target="_blank" rel="noopener noreferrer">设消费封顶 ↗</a>
-            <a href="https://aistudio.google.com/billing" target="_blank" rel="noopener noreferrer">查余额 ↗</a>
+            <a href="https://developers.google.com/program/my-benefits" target="_blank" rel="noopener noreferrer">${L.claimCredits}</a>
+            <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener noreferrer">${L.getApiKey}</a>
+            <a href="https://aistudio.google.com/spend" target="_blank" rel="noopener noreferrer">${L.setCap}</a>
+            <a href="https://aistudio.google.com/billing" target="_blank" rel="noopener noreferrer">${L.checkBal}</a>
           </div>
         </div>
       ` : "";
@@ -1286,26 +1695,22 @@ HTML_PAGE = r"""<!DOCTYPE html>
       div.innerHTML = `
         <div class="pool-bar">
           <div class="pool-left">
-            <span class="grip" title="拖动排序">⋮⋮</span>
+            <span class="grip">⋮⋮</span>
             <span class="rank ${item.mode === "on" ? "on" : ""}">${item.order || "–"}</span>
-            <span class="pool-name">${NAMES[item.id]}</span>
+            <span class="pool-name">${L.pools[item.id]}</span>
+            ${agyBadge}
             ${note}
           </div>
           <div class="pool-right">
             ${extraRight}
-            <span class="arr-group">
-              <button type="button" class="arr-btn" data-act="up" data-testid="move-up-${item.id}" ${idx === 0 ? "disabled" : ""}>↑</button>
-              <button type="button" class="arr-btn" data-act="down" data-testid="move-down-${item.id}" ${idx === chain.length - 1 ? "disabled" : ""}>↓</button>
-            </span>
             ${toggleHtml}
           </div>
         </div>
         ${drawerHtml}
       `;
 
-      div.querySelector('[data-act="up"]').addEventListener("click", () => move(idx, idx - 1));
-      div.querySelector('[data-act="down"]').addEventListener("click", () => move(idx, idx + 1));
-      div.querySelector('[data-act="toggle"]').addEventListener("click", () => {
+      div.querySelector('[data-act="toggle"]').addEventListener("click", e => {
+        e.stopPropagation();
         if (isAgy) return;
         state.pools[idx].enabled = !state.pools[idx].enabled;
         markDirty(true);
@@ -1313,7 +1718,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
       });
 
       if (isApi) {
-        div.querySelector('[data-act="drawer"]').addEventListener("click", () => {
+        div.querySelector('[data-act="drawer"]').addEventListener("click", e => {
+          e.stopPropagation();
           apiDrawerOpen = !apiDrawerOpen;
           renderPools();
         });
@@ -1324,9 +1730,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
       }
       el.appendChild(div);
     });
+    syncSaveBar();
   }
 
   function renderAgents() {
+    const L = t();
+    document.getElementById("osLabel").textContent = L.osLabel;
     const pills = document.getElementById("agentPills");
     const stage = document.getElementById("agentStage");
     pills.innerHTML = "";
@@ -1354,33 +1763,33 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <div class="tool-head">
           <div class="tool-title">
             <span>${cur.name}</span>
-            ${cur.installed ? `<span class="ok-tag" data-testid="installed-badge-${cur.id}">已安装</span>` : ""}
+            ${cur.installed ? `<span class="ok-tag" data-testid="installed-badge-${cur.id}">${L.installed}</span>` : ""}
           </div>
-          <a class="quiet-link" href="${cur.website}" target="_blank" rel="noopener noreferrer">官网 ↗</a>
+          <a class="quiet-link" href="${cur.website}" target="_blank" rel="noopener noreferrer">${L.website}</a>
         </div>
 
         <div class="cmd-section">
-          <div class="cmd-top"><span>1. 安装</span></div>
+          <div class="cmd-top"><span>${L.stepInstall}</span></div>
           <div class="cmd-row">
             <code data-testid="install-cmd-text">${instCmd}</code>
             <div style="display:flex;gap:6px;">
-              <button type="button" class="act-btn" id="cpInst" data-testid="copy-install-${cur.id}">复制</button>
-              <button type="button" class="act-btn blue" id="runInst" data-testid="auto-install-${cur.id}">安装</button>
+              <button type="button" class="act-btn" id="cpInst" data-testid="copy-install-${cur.id}">${L.copy}</button>
+              <button type="button" class="act-btn blue" id="runInst" data-testid="auto-install-${cur.id}">${L.installBtn}</button>
             </div>
           </div>
         </div>
 
         <div class="cmd-section">
           <div class="cmd-top">
-            <span>2. 登录</span>
+            <span>${L.stepLogin}</span>
             <div class="mini-seg">
-              <button type="button" class="${curLogin === "ultra" ? "active" : ""}" id="lgUltra" data-testid="login-mode-ultra">Ultra 免 Key</button>
-              <button type="button" class="${curLogin === "api" ? "active" : ""}" id="lgApi" data-testid="login-mode-api">API Key</button>
+              <button type="button" class="${curLogin === "ultra" ? "active" : ""}" id="lgUltra" data-testid="login-mode-ultra">${L.ultraKeyless}</button>
+              <button type="button" class="${curLogin === "api" ? "active" : ""}" id="lgApi" data-testid="login-mode-api">${L.apiKeyMode}</button>
             </div>
           </div>
           <div class="cmd-row">
             <code data-testid="login-cmd-text">${logCmd}</code>
-            <button type="button" class="act-btn" id="cpLog" data-testid="copy-login-${cur.id}">复制</button>
+            <button type="button" class="act-btn" id="cpLog" data-testid="copy-login-${cur.id}">${L.copy}</button>
           </div>
         </div>
       </div>
@@ -1392,13 +1801,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
     document.getElementById("lgApi").addEventListener("click", () => { curLogin = "api"; renderAgents(); });
     document.getElementById("runInst").addEventListener("click", async e => {
       const b = e.currentTarget;
-      b.disabled = true; b.textContent = "启动中";
+      b.disabled = true; b.textContent = L.starting;
       try {
         const r = await fetch("/api/install-agent", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ agentId: cur.id }) });
         const d = await r.json();
-        b.textContent = d.ok ? "已启动" : "请复制";
-      } catch (_) { b.textContent = "请复制"; }
-      setTimeout(() => { b.disabled = false; b.textContent = "安装"; }, 1800);
+        b.textContent = d.ok ? L.started : L.copyFallback;
+      } catch (_) { b.textContent = L.copyFallback; }
+      setTimeout(() => { b.disabled = false; b.textContent = t().installBtn; }, 1800);
     });
   }
 
@@ -1414,22 +1823,23 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   function renderTokens() {
     if (!ledger) return;
+    const L = t();
     const u = ledger.pools.ultra_plan, a = ledger.pools.api_key;
     document.getElementById("kpiGrid").innerHTML = `
       <div class="stat-card" data-testid="kpi-grand-total">
-        <div class="stat-k">合计</div>
+        <div class="stat-k">${L.kpiTotal}</div>
         <div class="stat-v">${fmt(ledger.grandTotalTokens)}</div>
-        <div class="stat-s">${ledger.grandTotalSessions} 会话</div>
+        <div class="stat-s">${ledger.grandTotalSessions} ${L.sessions}</div>
       </div>
       <div class="stat-card" data-testid="kpi-ultra-pool">
-        <div class="stat-k">Ultra 直连</div>
+        <div class="stat-k" data-testid="kpi-agent-title">${L.kpiAgent}</div>
         <div class="stat-v" style="color:var(--blue);">${fmt(u.totalTokens)}</div>
         <div class="stat-s">$0.00</div>
       </div>
       <div class="stat-card" data-testid="kpi-api-pool">
-        <div class="stat-k">API 赠金</div>
+        <div class="stat-k">${L.kpiApi}</div>
         <div class="stat-v" style="color:var(--green);">${fmt(a.totalTokens)}</div>
-        <div class="stat-s">抵扣 $${a.estimatedUsd.toFixed(2)}</div>
+        <div class="stat-s">${L.deducted} $${a.estimatedUsd.toFixed(2)}</div>
       </div>
     `;
 
@@ -1446,12 +1856,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
           <strong>${ag.name}</strong>
           <div style="display:flex;align-items:center;gap:10px;">
             <strong style="font-family:ui-monospace,Consolas,monospace;">${fmt(ag.totalTokens)}</strong>
-            <button type="button" class="quiet-btn" data-testid="toggle-usage-detail-${ag.id}">明细 ${open ? "▴" : "▾"}</button>
+            <button type="button" class="quiet-btn" data-testid="toggle-usage-detail-${ag.id}">${L.details} ${open ? "▴" : "▾"}</button>
           </div>
         </div>
         <div class="u-more ${open ? "open" : ""}" data-testid="usage-detail-${ag.id}">
-          <div>Ultra 直连：${fmt(up.totalTokens)}（输入 ${fmt(up.inputTokens)} · 输出 ${fmt(up.outputTokens + up.reasoningTokens)} · 缓存 ${fmt(up.cacheReadTokens)}）</div>
-          <div>API 赠金：${fmt(ap.totalTokens)}（输入 ${fmt(ap.inputTokens)} · 输出 ${fmt(ap.outputTokens + ap.reasoningTokens)} · 缓存 ${fmt(ap.cacheReadTokens)}）</div>
+          <div>${L.detailUltra}：${fmt(up.totalTokens)}（${L.inTok} ${fmt(up.inputTokens)} · ${L.outTok} ${fmt(up.outputTokens + up.reasoningTokens)} · ${L.cacheTok} ${fmt(up.cacheReadTokens)}）</div>
+          <div>${L.detailApi}：${fmt(ap.totalTokens)}（${L.inTok} ${fmt(ap.inputTokens)} · ${L.outTok} ${fmt(ap.outputTokens + ap.reasoningTokens)} · ${L.cacheTok} ${fmt(ap.cacheReadTokens)}）</div>
         </div>
       `;
       item.querySelector(`[data-testid="toggle-usage-detail-${ag.id}"]`).addEventListener("click", () => {
@@ -1460,6 +1870,23 @@ HTML_PAGE = r"""<!DOCTYPE html>
       });
       list.appendChild(item);
     });
+  }
+
+  function renderGuide() {
+    document.getElementById("guideContent").innerHTML = t().guideHtml;
+  }
+
+  function renderAll() {
+    const L = t();
+    document.title = L.brand.replace("⚡ ", "");
+    document.getElementById("brandTitle").textContent = L.brand;
+    document.querySelectorAll(".nav-btn").forEach(b => {
+      b.textContent = L.tabs[b.dataset.tab] || "";
+    });
+    renderPools();
+    renderAgents();
+    renderTokens();
+    renderGuide();
   }
 
   async function loadTokens() {
@@ -1474,40 +1901,54 @@ HTML_PAGE = r"""<!DOCTYPE html>
       { id: "api_key", enabled: false, protectPrepayCash: true },
       { id: "agy_native", enabled: true, lockedOn: true }
     ];
-    markDirty(true, "点右侧保存生效");
+    markDirty(true, "clickSaveHint");
     renderPools();
   });
 
   document.getElementById("saveBtn").addEventListener("click", async () => {
     if (!dirty) return;
+    const L = t();
     const btn = document.getElementById("saveBtn");
-    btn.disabled = true; btn.textContent = "保存中";
+    btn.disabled = true; btn.textContent = L.saving;
     try {
       const r = await fetch("/api/policy", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(state) });
       const d = await r.json();
       state = d.policy;
       dirty = false;
+      statusKey = "";
       renderPools();
       btn.className = "btn-save saved";
-      btn.textContent = "✓ 已生效";
-      document.getElementById("statusMsg").textContent = "";
-      setTimeout(() => { if (!dirty) { btn.className = "btn-save clean"; btn.textContent = "已生效"; } }, 1200);
+      btn.textContent = t().saved;
+      setTimeout(() => {
+        btn.classList.remove("saved");
+        syncSaveBar();
+      }, 1200);
     } catch (_) {
-      markDirty(true, "保存失败");
+      markDirty(true, "saveFail");
     } finally {
       btn.disabled = false;
     }
   });
 
   (async () => {
+    document.getElementById("langZh").classList.toggle("active", lang === "zh");
+    document.getElementById("langEn").classList.toggle("active", lang === "en");
+    renderGuide();
     const [p, a] = await Promise.all([fetch("/api/policy"), fetch("/api/agents")]);
     state = (await p.json()).policy;
     const ad = await a.json();
     agents = ad.agents || [];
     const inst = agents.find(x => x.installed);
     if (inst) curAgentId = inst.id;
-    renderPools();
-    setOs(ad.hostOs || (navigator.userAgent.toLowerCase().includes("mac") ? "mac" : "win"));
+    curOs = ad.hostOs || (navigator.userAgent.toLowerCase().includes("mac") ? "mac" : "win");
+    document.getElementById("osWin").classList.toggle("active", curOs === "win");
+    document.getElementById("osMac").classList.toggle("active", curOs === "mac");
+    renderAll();
+
+    fetch("/api/agy-usage", { cache: "no-store" })
+      .then(r => r.json())
+      .then(u => { agyUsage = u; renderPools(); })
+      .catch(() => {});
   })();
 </script>
 </body>
@@ -1536,6 +1977,9 @@ class ConfigHandler(BaseHTTPRequestHandler):
             return
         if self.path.startswith("/api/agents"):
             self._send_json(200, get_agents_catalog())
+            return
+        if self.path.startswith("/api/agy-usage"):
+            self._send_json(200, get_agy_quota_remaining())
             return
         if self.path.startswith("/api/tokens"):
             self._send_json(200, collect_dual_pool_token_ledger())
@@ -1609,6 +2053,7 @@ def main() -> int:
         return 0
 
     port = pick_port(args.port)
+    threading.Thread(target=get_agy_quota_remaining, daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", port), ConfigHandler)
     url = f"http://127.0.0.1:{port}/"
     print(f"AGY_CONFIG_UI_READY={url}", flush=True)
