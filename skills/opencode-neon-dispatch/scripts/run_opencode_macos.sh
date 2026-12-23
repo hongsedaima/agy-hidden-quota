@@ -5,6 +5,7 @@ set -euo pipefail
 PROJECT_ROOT="${1:-.}"
 BRIEF_PATH="${2:-temp/opencode-brief.md}"
 STAGE_TITLE="${3:-执行任务与自测校验}"
+MODEL_ARG="${4:-${OPENCODE_MODEL_VARIANT:-}}"
 
 POLICY_FILE="${HOME}/.config/agy-hidden-quota/routing-policy.json"
 API_KEY_FILE="${HOME}/.config/agy-hidden-quota/api-key.json"
@@ -18,10 +19,14 @@ MODELS=()
 if [[ -f "$POLICY_FILE" ]] && command -v python3 >/dev/null 2>&1; then
   while IFS= read -r line; do
     [[ -n "$line" ]] && MODELS+=("$line")
-  done < <(python3 - "$POLICY_FILE" <<'PY'
-import json, sys
+  done < <(python3 - "$POLICY_FILE" "$MODEL_ARG" <<'PY'
+import json, re, sys
 pol = json.load(open(sys.argv[1], encoding="utf-8"))
-var = pol.get("modelVariant") or "gemini-4-neon#high"
+raw_override = (sys.argv[2] if len(sys.argv) > 2 else "").strip()
+if raw_override:
+    var = re.sub(r"^[^/]+/", "", raw_override).strip()
+else:
+    var = (pol.get("modelVariant") or "gemini-4-neon#high").strip()
 for p in pol.get("pools", []):
     pid = p.get("id")
     if pid == "agy_native":
@@ -34,7 +39,9 @@ for p in pol.get("pools", []):
 PY
 )
 else
-  MODELS=("google-ai-plan/gemini-4-neon#high")
+  SAFE_VAR="${MODEL_ARG:-gemini-4-neon#high}"
+  SAFE_VAR="${SAFE_VAR#*/}"
+  MODELS=("google-ai-plan/${SAFE_VAR}")
 fi
 
 if [[ ${#MODELS[@]} -eq 0 ]]; then

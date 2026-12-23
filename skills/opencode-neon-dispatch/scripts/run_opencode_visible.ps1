@@ -13,7 +13,8 @@
 
   [string]$BriefPath = "",
 
-  [string]$Model = "google-ai-plan/gemini-4-neon#high",
+  [Alias("ModelVariant")]
+  [string]$Model = "",
 
   [string]$ApiFallbackModel = "",
 
@@ -75,6 +76,23 @@ function ConvertTo-PlainBoardText {
   return $clean.Trim()
 }
 
+function Resolve-ModelVariant {
+  param([string]$RawModel)
+  if ([string]::IsNullOrWhiteSpace($RawModel)) { return "" }
+  $trimmed = $RawModel.Trim()
+  if ($trimmed -match '^[^/]+/(.+)$') {
+    return $Matches[1].Trim()
+  }
+  return $trimmed
+}
+
+function Get-PoolPlainLabel {
+  param([string]$FullModel)
+  if ($FullModel.StartsWith("google-ai-plan/")) { return "Ultra 免Key直连池" }
+  if ($FullModel.StartsWith("google/")) { return "API Key 赠金池" }
+  return "外部资源池"
+}
+
 $TempDir = Join-Path $ResolvedRoot "temp"
 if (-not (Test-Path -LiteralPath $TempDir)) {
   New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
@@ -110,6 +128,7 @@ $PrivateBriefPath = Join-Path $RunSandboxDir "brief.md"
 Move-Item -LiteralPath $InputBriefPath -Destination $PrivateBriefPath -Force
 
 $PlainResultPath = Join-Path $RunSandboxDir "plain-result.txt"
+$ProgressLogPath = Join-Path $RunSandboxDir "progress.log"
 $TechOutPath = Join-Path $RunSandboxDir "tech-stdout.log"
 $TechErrPath = Join-Path $RunSandboxDir "tech-stderr.log"
 $runnerBat = Join-Path $RunSandboxDir "run.cmd"
@@ -130,16 +149,11 @@ $CooldownFile = Join-Path $BoardDir "plan-quota-cooldown.json"
 $ApiCooldownFile = Join-Path $BoardDir "api-quota-cooldown.json"
 $AuthAlertCooldownFile = Join-Path $BoardDir "auth-alert-cooldown.json"
 
+# 默认每路并行子任务各自独立标签页（同共享窗口 -w agy-quota-board）；仅在显式传入 -SessionKey 时合并标签
 $RawSessionIdentity = if (-not [string]::IsNullOrWhiteSpace($SessionKey)) {
   $SessionKey.Trim()
-} elseif (-not [string]::IsNullOrWhiteSpace($env:ANTIGRAVITY_ROOT_CONVERSATION_ID)) {
-  $env:ANTIGRAVITY_ROOT_CONVERSATION_ID.Trim()
-} elseif (-not [string]::IsNullOrWhiteSpace($env:ANTIGRAVITY_CONVERSATION_ID)) {
-  $env:ANTIGRAVITY_CONVERSATION_ID.Trim()
-} elseif (-not [string]::IsNullOrWhiteSpace($CleanTag)) {
-  "$ResolvedRoot|$CleanTag"
 } else {
-  "$ResolvedRoot|default"
+  "run|$RunId"
 }
 
 $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -152,16 +166,28 @@ try {
   $sha.Dispose()
 }
 
-$ConvShort = if ($RawSessionIdentity -match '^[0-9a-fA-F]{4,}') {
-  $RawSessionIdentity.Substring(0, 4).ToLowerInvariant()
-} else {
-  $SessionHash.Substring(0, 4)
+$CleanOrderShort = ConvertTo-PlainBoardText ($OrderLabel -replace '\s*/\s*共\s*\d+\s*步', '')
+$CleanOrderShort = ($CleanOrderShort -replace '\s+', '').Trim()
+if ($CleanOrderShort.Length -gt 12) {
+  $CleanOrderShort = $CleanOrderShort.Substring(0, 12)
 }
 
-$SessionTabTitle = if ([string]::IsNullOrWhiteSpace($CleanTag)) {
-  "{0} #{1}" -f $ProjectName, $ConvShort
+if (-not [string]::IsNullOrWhiteSpace($CleanOrderShort)) {
+  $candidateWithTag = if (-not [string]::IsNullOrWhiteSpace($CleanTag)) {
+    "{0}·{1}·{2}" -f $ProjectName, $CleanTag, $CleanOrderShort
+  } else { "" }
+  if (-not [string]::IsNullOrWhiteSpace($candidateWithTag) -and $candidateWithTag.Length -le 24) {
+    $SessionTabTitle = $candidateWithTag
+  } else {
+    $SessionTabTitle = "{0}·{1}" -f $ProjectName, $CleanOrderShort
+  }
+} elseif (-not [string]::IsNullOrWhiteSpace($CleanTag)) {
+  $SessionTabTitle = "{0}·{1} #{2}" -f $ProjectName, $CleanTag, $rand4
 } else {
-  "{0}·{1} #{2}" -f $ProjectName, $CleanTag, $ConvShort
+  $SessionTabTitle = "{0} #{1}" -f $ProjectName, $rand4
+}
+if ($SessionTabTitle.Length -gt 26) {
+  $SessionTabTitle = $SessionTabTitle.Substring(0, 25) + "…"
 }
 
 $SessionDir = Join-Path (Join-Path $BoardDir "sessions") $SessionHash
@@ -169,6 +195,7 @@ $SessionActiveDir = Join-Path $SessionDir "active"
 New-Item -ItemType Directory -Force -Path $SessionActiveDir | Out-Null
 $SessionActiveRunFile = Join-Path $SessionActiveDir "$RunId.json"
 $BoardLog = Join-Path $SessionDir "board.log"
+$StatusFile = Join-Path $SessionDir "status.txt"
 $BoardPidFile = Join-Path $SessionDir "viewer.pid"
 $SeqFile = Join-Path $SessionDir "step-seq.txt"
 
@@ -315,9 +342,10 @@ function Ensure-VisibleBoardWindow {
   if (-not [string]::IsNullOrWhiteSpace($BoardDirOverride)) { return }
   Invoke-WithBoardMutex {
     if (-not (Test-BoardViewerPidAlive -TargetPidFile $BoardPidFile)) {
-      # 新一轮拉起本会话专属标签页时清空上一轮已归档旧文本，保持单标签清爽；不用 -NoExit，任务结束自动关标签，最后一个标签退出自动关闭整个专属窗口
+      # 新一轮拉起独立任务标签页时清空旧归档文本；不用 -NoExit，任务结束自动关标签，最后一个标签退出自动关闭整个专属窗口
       Write-Utf8Atomic -TargetPath $BoardLog -Content ""
-      $subtitle = "本会话独立标签页 · 任务完成后自动关闭（最后一个标签完成时自动关闭窗口）"
+      Write-Utf8Atomic -TargetPath $StatusFile -Content "正在连接资源池并启动任务"
+      $subtitle = "独立任务标签页 · 实时关键进展 · 完成后 5 秒自动关闭"
       $wtCmd = Get-Command wt.exe -ErrorAction SilentlyContinue
       $launched = $false
       if ($wtCmd -and $wtCmd.Source -and (Test-Path -LiteralPath $wtCmd.Source)) {
@@ -336,14 +364,14 @@ function Ensure-VisibleBoardWindow {
           }
         }
         $profileArg = if ($hasBoardProfile) { ' --profile "AGY Quota Board"' } else { '' }
-        $wtLine = "`"$($wtCmd.Source)`" -w agy-quota-board new-tab$profileArg --suppressApplicationTitle --title `"$SessionTabTitle`" `"$PwshExe`" -NoProfile -ExecutionPolicy Bypass -File `"$ViewerScript`" -BoardLogPath `"$BoardLog`" -PidFilePath `"$BoardPidFile`" -ActiveRunsDir `"$SessionActiveDir`" -TabTitle `"$SessionTabTitle`" -HeaderSubtitle `"$subtitle`""
+        $wtLine = "`"$($wtCmd.Source)`" -w agy-quota-board new-tab$profileArg --suppressApplicationTitle --title `"$SessionTabTitle`" `"$PwshExe`" -NoProfile -ExecutionPolicy Bypass -File `"$ViewerScript`" -BoardLogPath `"$BoardLog`" -PidFilePath `"$BoardPidFile`" -ActiveRunsDir `"$SessionActiveDir`" -StatusFilePath `"$StatusFile`" -TabTitle `"$SessionTabTitle`" -HeaderSubtitle `"$subtitle`""
         $launched = Start-JobSafeDetachedProcess -CommandLine $wtLine -ShowWindow 1
       }
       if (-not $launched) {
-        $cmd = "`"$PwshExe`" -NoProfile -ExecutionPolicy Bypass -File `"$ViewerScript`" -BoardLogPath `"$BoardLog`" -PidFilePath `"$BoardPidFile`" -ActiveRunsDir `"$SessionActiveDir`" -TabTitle `"$SessionTabTitle`" -HeaderSubtitle `"$subtitle`""
+        $cmd = "`"$PwshExe`" -NoProfile -ExecutionPolicy Bypass -File `"$ViewerScript`" -BoardLogPath `"$BoardLog`" -PidFilePath `"$BoardPidFile`" -ActiveRunsDir `"$SessionActiveDir`" -StatusFilePath `"$StatusFile`" -TabTitle `"$SessionTabTitle`" -HeaderSubtitle `"$subtitle`""
         $launched = Start-JobSafeDetachedProcess -CommandLine $cmd -ShowWindow 4
       }
-      for ($i = 0; $i -lt 12; $i++) {
+      for ($i = 0; $i -lt 15; $i++) {
         Start-Sleep -Milliseconds 200
         if (Test-BoardViewerPidAlive -TargetPidFile $BoardPidFile) { break }
       }
@@ -533,14 +561,18 @@ try {
     } catch {}
   }
 
-  $BaseVariant = if ($Model -match '^[^/]+/(.+)$') { $Matches[1] } else { "gemini-4-neon#high" }
+  # 选模型与资源池彻底解耦：
+  # - 模型型号完全听从主控会话传入的 -Model（剥离可选 provider/ 前缀），未传时才读策略默认型号；
+  # - 资源池顺位与防扣费开关永远严格遵守 routing-policy.json，绝不因为传了 -Model 而绕过全局额度策略。
+  $RequestedVariant = Resolve-ModelVariant $Model
+  $EffectiveVariant = if (-not [string]::IsNullOrWhiteSpace($RequestedVariant)) { $RequestedVariant } else { "gemini-4-neon#high" }
   $OrderedExternalModels = New-Object System.Collections.Generic.List[string]
 
-  if (-not $PSBoundParameters.ContainsKey("Model") -and (Test-Path -LiteralPath $PolicyPath)) {
+  if (Test-Path -LiteralPath $PolicyPath) {
     try {
       $pol = (Get-Content -LiteralPath $PolicyPath -Raw -Encoding UTF8) | ConvertFrom-Json
-      if ($pol -and -not [string]::IsNullOrWhiteSpace($pol.modelVariant)) {
-        $BaseVariant = ([string]$pol.modelVariant).Trim()
+      if ([string]::IsNullOrWhiteSpace($RequestedVariant) -and $pol -and -not [string]::IsNullOrWhiteSpace($pol.modelVariant)) {
+        $EffectiveVariant = Resolve-ModelVariant ([string]$pol.modelVariant)
       }
       if ($pol -and $pol.pools) {
         foreach ($p in $pol.pools) {
@@ -548,23 +580,30 @@ try {
           if ($pidName -eq "agy_native") { break }
           if ([bool]$p.enabled) {
             if ($pidName -eq "ultra_plan") {
-              $OrderedExternalModels.Add("google-ai-plan/$BaseVariant")
+              $OrderedExternalModels.Add("google-ai-plan/$EffectiveVariant")
             } elseif ($pidName -eq "api_key") {
-              $OrderedExternalModels.Add("google/$BaseVariant")
+              $OrderedExternalModels.Add("google/$EffectiveVariant")
             }
           }
         }
       }
-      $notices += ("[POLICY_LOADED={0} (external_before_agy={1})]" -f $PolicyPath, ($OrderedExternalModels -join " -> "))
+      $notices += ("[MODEL_SELECTED={0}]" -f $EffectiveVariant)
+      $notices += ("[POLICY_LOADED={0} (pools={1})]" -f $PolicyPath, ($OrderedExternalModels -join " -> "))
     } catch {
-      $OrderedExternalModels.Add($Model)
+      # 策略文件损坏时 fail-closed：仅允许 Ultra 免 Key 直连池，绝不默认放行 API Key 池
+      $OrderedExternalModels.Add("google-ai-plan/$EffectiveVariant")
+      $notices += ("[MODEL_SELECTED={0}]" -f $EffectiveVariant)
+      $notices += "[POLICY_PARSE_ERROR_SAFE_DEFAULT=ultra_plan_only]"
     }
   } else {
-    $OrderedExternalModels.Add($Model)
-    if ($EnableApiFallback -and $Model.StartsWith("google-ai-plan/")) {
-      $fallbackM = if (-not [string]::IsNullOrWhiteSpace($ApiFallbackModel)) { $ApiFallbackModel } else { "google/" + $Model.Substring("google-ai-plan/".Length) }
-      $OrderedExternalModels.Add($fallbackM)
+    # 策略文件不存在时默认仅启用 Ultra 池，绝不默认开启 API Key 池防误扣费
+    $OrderedExternalModels.Add("google-ai-plan/$EffectiveVariant")
+    if ($EnableApiFallback) {
+      $fallbackVariant = if (-not [string]::IsNullOrWhiteSpace($ApiFallbackModel)) { Resolve-ModelVariant $ApiFallbackModel } else { $EffectiveVariant }
+      $OrderedExternalModels.Add("google/$fallbackVariant")
     }
+    $notices += ("[MODEL_SELECTED={0}]" -f $EffectiveVariant)
+    $notices += ("[POLICY_MISSING_SAFE_DEFAULT=(pools={0})]" -f ($OrderedExternalModels -join " -> "))
   }
 
   if ($OrderedExternalModels.Count -eq 0) {
@@ -576,7 +615,7 @@ try {
 
   $initialParallel = Register-ActiveRun
   Ensure-VisibleBoardWindow
-  $initialParallelHint = if ($initialParallel -gt 1) { " · 当前 $initialParallel 个任务并行" } else { "" }
+  $initialParallelHint = if ($initialParallel -gt 1) { " · 当前 $initialParallel 路并行" } else { "" }
 
   if ([string]::IsNullOrWhiteSpace($OrderLabel)) {
     $seqNum = Invoke-WithBoardMutex {
@@ -611,11 +650,14 @@ try {
   if ($stepItems.Count -eq 0) { $stepItems += "  1. 按计划完成处理并执行完整性校验" }
 
   $startTs = Get-Date
+  $firstPoolLabel = Get-PoolPlainLabel $OrderedExternalModels[0]
+  Write-Utf8Atomic -TargetPath $StatusFile -Content ("正在接通{0}{1}" -f $firstPoolLabel, $initialParallelHint)
   Add-BoardLine -Lines (@(
     "────────────────────────────────────────────────────────────────────",
-    ("【顺序】 {0} {1}（{2} 启动{3}） · {4}" -f $JobBadge, $safeOrder, $startTs.ToString("HH:mm"), $initialParallelHint, $safeStage),
+    ("【任务】 {0} · {1}（{2} 启动{3}）" -f $safeOrder, $safeStage, $startTs.ToString("HH:mm"), $initialParallelHint),
+    ("【资源】 {0} · {1}" -f $firstPoolLabel, $EffectiveVariant),
     "【计划】"
-  ) + $stepItems)
+  ) + $stepItems + @("【进展】"))
 
   function Save-ApiQuotaCooldown {
     param([string]$Reason)
@@ -668,23 +710,122 @@ try {
   if (-not [string]::IsNullOrWhiteSpace($script:proxyWarning)) { $notices += $script:proxyWarning.Trim() }
   if (-not [string]::IsNullOrWhiteSpace($ActiveProxy)) { $notices += "[PROXY_USED=$ActiveProxy]" }
 
-  $promptMsg = "Read $RunSandboxRelSlash/brief.md in the current directory and complete every task and verification specified in it. Edit and save files incrementally as you go rather than reading dozens of files upfront before writing edits. IMPORTANT: Before exiting, write 1 to 2 ultra-concise plain Simplified Chinese sentences (at most 80 Chinese characters) into $RunSandboxRelSlash/plain-result.txt stating ONLY the final functional or audit outcome in everyday words — STRICTLY NO file paths, NO file names, NO function/variable/table names, NO CLI commands/flags, NO commit hashes, and NO technical jargon. Output detailed technical logs to stdout only."
+  $promptMsg = "Read $RunSandboxRelSlash/brief.md in the current directory and complete every task and verification specified in it. Edit and save files incrementally as you go rather than reading dozens of files upfront before writing edits. While working, whenever you reach a meaningful milestone in the plan (finishing a check, starting/completing a module edit, or running tests), append 1 short plain Simplified Chinese line (at most 32 Chinese characters, NO file paths/names/identifiers/CLI flags) to $RunSandboxRelSlash/progress.log. IMPORTANT: Before exiting, write 1 to 2 ultra-concise plain Simplified Chinese sentences (at most 80 Chinese characters) into $RunSandboxRelSlash/plain-result.txt stating ONLY the final functional or audit outcome in everyday words — STRICTLY NO file paths, NO file names, NO function/variable/table names, NO CLI commands/flags, NO commit hashes, and NO technical jargon. Output detailed technical logs to stdout only."
 
   $hardHaltRegex = "reached your monthly Google AI Ultra allowance|exceeded its monthly spending cap|temporarily rate-limited to prevent exceeding its monthly spending cap|exceeded your current quota|provider\.quota|credit balance|API_KEY_INVALID|invalid_grant|invalid_dpop_proof|sign-in expired"
 
-  $script:lastBeatSec = 0
+  $script:lastMilestoneText = ""
+  $script:lastExplicitProgressAt = [DateTime]::MinValue
+  $script:lastAutoPhase = ""
+  $script:autoActionCount = 0
+
+  function Update-LiveStatusFile {
+    param([string]$Message)
+    if ([string]::IsNullOrWhiteSpace($Message)) { return }
+    $pHint = Get-ParallelHint
+    $line = ("{0}{1}" -f $Message.Trim(), $pHint)
+    try { Write-Utf8Atomic -TargetPath $StatusFile -Content $line } catch {}
+  }
+
+  function Push-BoardMilestone {
+    param([string]$Text)
+    $clean = ConvertTo-PlainBoardText ($Text -replace '[\r\n]+', ' ')
+    if ([string]::IsNullOrWhiteSpace($clean)) { return }
+    if ($clean.Length -gt 48) { $clean = $clean.Substring(0, 47) + "…" }
+    if ($clean -eq $script:lastMilestoneText) {
+      Update-LiveStatusFile -Message $clean
+      return
+    }
+    $script:lastMilestoneText = $clean
+    $stamp = (Get-Date).ToString("HH:mm:ss")
+    Ensure-VisibleBoardWindow
+    Add-BoardLine -Lines @(("  • [{0}] {1}" -f $stamp, $clean))
+    Update-LiveStatusFile -Message $clean
+  }
+
   function Invoke-OpenCodeOnce {
     param([string]$TargetModel)
-    Remove-Item -Force -ErrorAction SilentlyContinue $PlainResultPath, $TechOutPath, $TechErrPath
+    Remove-Item -Force -ErrorAction SilentlyContinue $PlainResultPath, $ProgressLogPath, $TechOutPath, $TechErrPath
     $script:timedOut = $false
+    $script:lastAutoPhase = ""
+    $script:autoActionCount = 0
+    $progressOffset = 0
+    $stdoutOffset = 0
     $proxyLines = if (-not [string]::IsNullOrWhiteSpace($ActiveProxy)) {
       "set `"HTTP_PROXY=$ActiveProxy`"`r`nset `"HTTPS_PROXY=$ActiveProxy`"`r`nset `"http_proxy=$ActiveProxy`"`r`nset `"https_proxy=$ActiveProxy`"`r`n"
     } else { "" }
 
     if ($SelfTestMockSleepMs -gt 0) {
-      $batContent = "@echo off`r`nchcp 65001 > NUL`r`n`"$PwshExe`" -NoProfile -Command `"Start-Sleep -Milliseconds $SelfTestMockSleepMs; `$first=(Get-Content -LiteralPath '$RunSandboxRel\brief.md' -TotalCount 1 -Encoding UTF8); Set-Content -LiteralPath '$RunSandboxRel\plain-result.txt' -Value ('并发压测通过：' + `$first) -Encoding UTF8; Write-Output ('MOCK_OK:' + `$first + '|MODEL=$TargetModel|SANDBOX=' + '$RunSandboxRel')`" < NUL > `"$RunSandboxRel\tech-stdout.log`" 2> `"$RunSandboxRel\tech-stderr.log`"`r`nexit /b %ERRORLEVEL%`r`n"
+      $halfSleep = [math]::Max(150, [int][math]::Floor($SelfTestMockSleepMs / 2))
+      $batContent = "@echo off`r`nchcp 65001 > NUL`r`n`"$PwshExe`" -NoProfile -Command `"Start-Sleep -Milliseconds $halfSleep; Add-Content -LiteralPath '$RunSandboxRel\progress.log' -Value '已完成模拟校验步骤' -Encoding UTF8; Start-Sleep -Milliseconds $halfSleep; `$first=(Get-Content -LiteralPath '$RunSandboxRel\brief.md' -TotalCount 1 -Encoding UTF8); Set-Content -LiteralPath '$RunSandboxRel\plain-result.txt' -Value ('并发压测通过：' + `$first) -Encoding UTF8; Write-Output ('MOCK_OK:' + `$first + '|MODEL=$TargetModel|SANDBOX=' + '$RunSandboxRel')`" < NUL > `"$RunSandboxRel\tech-stdout.log`" 2> `"$RunSandboxRel\tech-stderr.log`"`r`nexit /b %ERRORLEVEL%`r`n"
     } else {
       $batContent = "@echo off`r`nchcp 65001 > NUL`r`n$proxyLines`r`nopencode run --standalone --auto --archived --model $TargetModel `"$promptMsg`" < NUL > `"$RunSandboxRel\tech-stdout.log`" 2> `"$RunSandboxRel\tech-stderr.log`"`r`nexit /b %ERRORLEVEL%`r`n"
+    }
+
+    function Sync-ProgressAndPhase {
+      # 主轨道：读取 OpenCode 主动写入的纯白话关键进展里程碑
+      if (Test-Path -LiteralPath $ProgressLogPath) {
+        $pRaw = Read-FileSharedText -Path $ProgressLogPath
+        if ($pRaw.Length -gt $progressOffset) {
+          $pDelta = $pRaw.Substring($progressOffset)
+          $progressOffset = $pRaw.Length
+          foreach ($pline in ($pDelta -split "\r?\n")) {
+            $pt = $pline.Trim()
+            if (-not [string]::IsNullOrWhiteSpace($pt)) {
+              $script:lastExplicitProgressAt = Get-Date
+              Push-BoardMilestone -Text $pt
+            }
+          }
+        }
+      }
+
+      # 兜底轨道：从 stdout 增量识别高层阶段切换，绝不输出技术词或路径，也不刷屏重复状态
+      if ($SelfTestMockSleepMs -le 0 -and (Test-Path -LiteralPath $TechOutPath)) {
+        $sRaw = Read-FileSharedText -Path $TechOutPath
+        if ($sRaw.Length -gt $stdoutOffset) {
+          $sDelta = $sRaw.Substring($stdoutOffset)
+          $stdoutOffset = $sRaw.Length
+          $plainDelta = $sDelta -replace '\x1B\[[0-9;?]*[ -/]*[@-~]', ''
+          foreach ($sline in ($plainDelta -split "\r?\n")) {
+            $st = $sline.Trim()
+            if ([string]::IsNullOrWhiteSpace($st)) { continue }
+            $phase = ""
+            $label = ""
+            if ($st -match '^>\s+\S+\s+·\s+\S+') {
+              $phase = "started"
+              $label = "已接通模型，开始执行任务"
+            } elseif ($st -match '(?i)retrying\s*\(attempt') {
+              $phase = "retrying"
+              $label = "网络波动，正在自动重试"
+            } elseif ($st -match '(?i)\b(edit|write|patch|apply_edits)\b') {
+              $script:autoActionCount++
+              $phase = "editing"
+              $label = "正在修改并保存内容"
+            } elseif ($st -match '(?i)\b(bash|shell|powershell|pwsh|run_command|test|pytest|vitest)\b') {
+              $script:autoActionCount++
+              $phase = "testing"
+              $label = "正在执行校验与测试"
+            } elseif ($st -match '(?i)\b(read|glob|grep|search|list|find)\b') {
+              $script:autoActionCount++
+              $phase = "reading"
+              $label = "正在查阅相关资料与现状"
+            }
+            if (-not [string]::IsNullOrWhiteSpace($phase)) {
+              $explicitFresh = (((Get-Date) - $script:lastExplicitProgressAt).TotalSeconds -lt 8)
+              if ($phase -ne $script:lastAutoPhase -and -not $explicitFresh) {
+                $script:lastAutoPhase = $phase
+                Push-BoardMilestone -Text $label
+              } elseif (-not $explicitFresh) {
+                if ($script:autoActionCount -gt 1) {
+                  Update-LiveStatusFile -Message ("{0}（已执行 {1} 项）" -f $label, $script:autoActionCount)
+                } else {
+                  Update-LiveStatusFile -Message $label
+                }
+              }
+            }
+          }
+        }
+      }
     }
 
     Write-Utf8Atomic -TargetPath $runnerBat -Content $batContent
@@ -694,6 +835,7 @@ try {
     while (-not $proc.HasExited) {
       Start-Sleep -Milliseconds 300
       $pollTick++
+      Sync-ProgressAndPhase
       if ($SelfTestMockSleepMs -le 0 -and ($pollTick % 3 -eq 0)) {
         $liveLog = (Read-FileSharedText -Path $TechOutPath) + "`n" + (Read-FileSharedText -Path $TechErrPath)
         if ($liveLog -match $hardHaltRegex) {
@@ -711,15 +853,9 @@ try {
         $script:currentChildProc = $null
         return 124
       }
-      if ($elapsed - $script:lastBeatSec -ge 60) {
-        $script:lastBeatSec = $elapsed
-        $mins = [int][math]::Floor($elapsed / 60)
-        $pHint = Get-ParallelHint
-        Ensure-VisibleBoardWindow
-        Add-BoardLine -Lines @(("【进度】 ⏳ {0} 正在按计划执行中（已用时 {1} 分钟{2}）..." -f $JobBadge, $mins, $pHint))
-      }
     }
     $proc.WaitForExit()
+    Sync-ProgressAndPhase
     $code = $proc.ExitCode
     $script:currentChildProc = $null
     return $code
@@ -738,8 +874,15 @@ try {
   $lastBoardReason = "排在主客户端前面的外部额度池均暂不可用，已免询问自动切回主客户端当前所选模型继续完成。"
   $hitNonQuotaStop = $false
 
+  $poolIdx = 0
   foreach ($candidateModel in $OrderedExternalModels) {
     $activeModel = $candidateModel
+    $curPoolLabel = Get-PoolPlainLabel $candidateModel
+    if ($poolIdx -gt 0) {
+      Add-BoardLine -Lines @(("【切换】 🔄 前一资源池暂不可用，已自动切换至{0}继续执行" -f $curPoolLabel))
+      Update-LiveStatusFile -Message ("已切换至{0}继续执行" -f $curPoolLabel)
+    }
+    $poolIdx++
 
     if ($SelfTestMockSleepMs -le 0 -and $candidateModel.StartsWith("google-ai-plan/")) {
       if (Test-Path -LiteralPath $CooldownFile) {
