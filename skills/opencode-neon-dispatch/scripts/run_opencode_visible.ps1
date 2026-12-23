@@ -34,6 +34,8 @@
 
   [int]$SelfTestMockSleepMs = 0,
 
+  [switch]$AllowGuiWithBoardOverride,
+
   [switch]$ResetCooldown
 )
 
@@ -135,6 +137,7 @@ $runnerBat = Join-Path $RunSandboxDir "run.cmd"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ViewerScript = Join-Path $ScriptDir "opencode_board_viewer.ps1"
+$GuiViewerScript = Join-Path $ScriptDir "opencode_board_gui.ps1"
 $BoardDir = if (-not [string]::IsNullOrWhiteSpace($BoardDirOverride)) {
   $BoardDirOverride
 } else {
@@ -144,6 +147,9 @@ New-Item -ItemType Directory -Force -Path $BoardDir | Out-Null
 
 $ActiveRunsDir = Join-Path $BoardDir "active-runs"
 New-Item -ItemType Directory -Force -Path $ActiveRunsDir | Out-Null
+$TabsRegDir = Join-Path $BoardDir "tabs"
+New-Item -ItemType Directory -Force -Path $TabsRegDir | Out-Null
+$GuiPidFile = Join-Path $BoardDir "board-gui.pid"
 $ActiveRunFile = Join-Path $ActiveRunsDir "$RunId.json"
 $CooldownFile = Join-Path $BoardDir "plan-quota-cooldown.json"
 $ApiCooldownFile = Join-Path $BoardDir "api-quota-cooldown.json"
@@ -339,18 +345,53 @@ function Test-BoardViewerPidAlive {
 }
 
 function Ensure-VisibleBoardWindow {
-  if (-not [string]::IsNullOrWhiteSpace($BoardDirOverride)) { return }
+  if (-not [string]::IsNullOrWhiteSpace($BoardDirOverride) -and -not $AllowGuiWithBoardOverride) { return }
   Invoke-WithBoardMutex {
+    $tabRegFile = Join-Path $TabsRegDir "$SessionHash.json"
+    if (-not (Test-Path -LiteralPath $BoardLog)) {
+      Write-Utf8Atomic -TargetPath $BoardLog -Content ""
+    }
+    if (-not (Test-Path -LiteralPath $StatusFile)) {
+      Write-Utf8Atomic -TargetPath $StatusFile -Content "正在连接资源池并启动任务"
+    }
+
+    # 优先使用轻量原生暗色多标签看板小窗（ShowWithoutActivation + 静默增删标签）：
+    # 无论小窗是首次启动、已最小化还是位于其他窗口下方，新增或关闭任何标签页均 100% 保持当前状态不跳出、不抢焦点
+    if (Test-Path -LiteralPath $GuiViewerScript) {
+      $regPayload = (@{
+        sessionHash    = $SessionHash
+        tabTitle       = $SessionTabTitle
+        boardLogPath   = $BoardLog
+        statusFilePath = $StatusFile
+        activeRunsDir  = $SessionActiveDir
+        createdAt      = (Get-Date -Format "o")
+      } | ConvertTo-Json -Compress)
+      Write-Utf8Atomic -TargetPath $tabRegFile -Content $regPayload
+
+      if (-not (Test-BoardViewerPidAlive -TargetPidFile $GuiPidFile)) {
+        $guiCmd = "`"$PwshExe`" -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$GuiViewerScript`" -BoardDir `"$BoardDir`" -PidFilePath `"$GuiPidFile`""
+        $guiLaunched = Start-JobSafeDetachedProcess -CommandLine $guiCmd -ShowWindow 0
+        if ($guiLaunched) {
+          for ($i = 0; $i -lt 15; $i++) {
+            Start-Sleep -Milliseconds 200
+            if (Test-BoardViewerPidAlive -TargetPidFile $GuiPidFile) { break }
+          }
+          return
+        }
+      } else {
+        # 小窗已在运行：绝不拉新进程、绝不调用 Activate/wt.exe，仅靠上方写入的标签注册文件静默挂载
+        return
+      }
+    }
+
+    # 兜底：原生小窗脚本缺失或拉起失败时，回退到 Windows Terminal + pwsh 查看器
     if (-not (Test-BoardViewerPidAlive -TargetPidFile $BoardPidFile)) {
-      # 新一轮拉起独立任务标签页时清空旧归档文本；不用 -NoExit，任务结束自动关标签，最后一个标签退出自动关闭整个专属窗口
       Write-Utf8Atomic -TargetPath $BoardLog -Content ""
       Write-Utf8Atomic -TargetPath $StatusFile -Content "正在连接资源池并启动任务"
       $subtitle = "独立任务标签页 · 实时关键进展 · 完成后 5 秒自动关闭"
       $wtCmd = Get-Command wt.exe -ErrorAction SilentlyContinue
       $launched = $false
       if ($wtCmd -and $wtCmd.Source -and (Test-Path -LiteralPath $wtCmd.Source)) {
-        # 通过 WMI Win32_Process.Create 脱离宿主 Job Object 拉起 wt.exe，并指定 closeOnExit=always 的专属隐藏 Profile，
-        # 彻底杜绝宿主回合结束时强杀子进程导致 Windows Terminal 卡在「已退出进程，代码为 4294967295 (0xffffffff)」提示
         $wtSettingsCandidates = @(
           "$env:LOCALAPPDATA\Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json",
           "$env:LOCALAPPDATA\Packages\Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe\LocalState\settings.json",
