@@ -21,6 +21,33 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::SetHighDpiMode([System.Windows.Forms.HighDpiMode]::PerMonitorV2) | Out-Null
 [System.Windows.Forms.Application]::EnableVisualStyles()
+[System.Windows.Forms.Application]::SetUnhandledExceptionMode([System.Windows.Forms.UnhandledExceptionMode]::CatchException)
+
+if (-not (Test-Path -LiteralPath $BoardDir)) {
+  New-Item -ItemType Directory -Force -Path $BoardDir | Out-Null
+}
+if ([string]::IsNullOrWhiteSpace($PidFilePath)) {
+  $PidFilePath = Join-Path $BoardDir "board-gui.pid"
+}
+$ErrorLogPath = Join-Path $BoardDir "board-gui-error.log"
+$TabsRegDir = Join-Path $BoardDir "tabs"
+if (-not (Test-Path -LiteralPath $TabsRegDir)) {
+  New-Item -ItemType Directory -Force -Path $TabsRegDir | Out-Null
+}
+
+function Write-GuiErrorLog {
+  param([string]$Context, [object]$Err)
+  try {
+    $ts = (Get-Date).ToString("o")
+    $msg = if ($Err -is [System.Exception]) { "$($Err.GetType().Name): $($Err.Message)" } else { "$Err" }
+    [System.IO.File]::AppendAllText($ErrorLogPath, "[$ts] [$Context] $msg`r`n", [System.Text.UTF8Encoding]::new($false))
+  } catch {}
+}
+
+[System.Windows.Forms.Application]::add_ThreadException({
+  param($sender, $e)
+  Write-GuiErrorLog -Context "ThreadException" -Err $e.Exception
+})
 
 Add-Type -ReferencedAssemblies @(
   "System.Windows.Forms",
@@ -48,17 +75,6 @@ public class AgyNoFocusBoardForm : Form {
   }
 }
 "@
-
-if (-not (Test-Path -LiteralPath $BoardDir)) {
-  New-Item -ItemType Directory -Force -Path $BoardDir | Out-Null
-}
-if ([string]::IsNullOrWhiteSpace($PidFilePath)) {
-  $PidFilePath = Join-Path $BoardDir "board-gui.pid"
-}
-$TabsRegDir = Join-Path $BoardDir "tabs"
-if (-not (Test-Path -LiteralPath $TabsRegDir)) {
-  New-Item -ItemType Directory -Force -Path $TabsRegDir | Out-Null
-}
 
 function Write-Utf8AtomicLocal {
   param([string]$TargetPath, [string]$Content)
@@ -150,6 +166,7 @@ function Test-HasLiveRunsInDir {
 $colWindowBg  = [System.Drawing.Color]::FromArgb(24, 26, 31)     # #181A1F
 $colPanelBg   = [System.Drawing.Color]::FromArgb(17, 19, 24)     # #111318
 $colBarBg     = [System.Drawing.Color]::FromArgb(30, 41, 59)     # #1E293B
+$colTabHover  = [System.Drawing.Color]::FromArgb(38, 44, 54)     # #262C36
 $colAccent    = [System.Drawing.Color]::FromArgb(56, 189, 248)   # #38BDF8
 $colTextLight = [System.Drawing.Color]::FromArgb(248, 250, 252)  # #F8FAFC
 $colTextMain  = [System.Drawing.Color]::FromArgb(226, 232, 240)  # #E2E8F0
@@ -161,18 +178,17 @@ $colRed       = [System.Drawing.Color]::FromArgb(248, 113, 113)  # #F87171
 $colBlue      = [System.Drawing.Color]::FromArgb(96, 165, 250)   # #60A5FA
 $colMilestone = [System.Drawing.Color]::FromArgb(203, 213, 225)  # #CBD5E1
 
-$bodyFont = New-Object System.Drawing.Font("Microsoft YaHei UI", 10, [System.Drawing.FontStyle]::Regular)
-$bodyFontBold = New-Object System.Drawing.Font("Microsoft YaHei UI", 10, [System.Drawing.FontStyle]::Bold)
-$tabFont = New-Object System.Drawing.Font("Microsoft YaHei UI", 9.5, [System.Drawing.FontStyle]::Regular)
-$tabFontBold = New-Object System.Drawing.Font("Microsoft YaHei UI", 9.5, [System.Drawing.FontStyle]::Bold)
-$statusFont = New-Object System.Drawing.Font("Microsoft YaHei UI", 9.5, [System.Drawing.FontStyle]::Regular)
+$bodyFont     = [System.Drawing.Font]::new("Microsoft YaHei UI", [float]10, [System.Drawing.FontStyle]::Regular)
+$bodyFontBold = [System.Drawing.Font]::new("Microsoft YaHei UI", [float]10, [System.Drawing.FontStyle]::Bold)
+$tabFont      = [System.Drawing.Font]::new("Microsoft YaHei UI", [float]9.5, [System.Drawing.FontStyle]::Regular)
+$tabFontBold  = [System.Drawing.Font]::new("Microsoft YaHei UI", [float]9.5, [System.Drawing.FontStyle]::Bold)
+$statusFont   = [System.Drawing.Font]::new("Microsoft YaHei UI", [float]9.5, [System.Drawing.FontStyle]::Regular)
 
 function Get-LineStyle {
   param([string]$Line)
   if ($Line -match "^─") { return @{ Color = $colDivider; Font = $bodyFont } }
-  if ($Line -match "^(【任务】|【顺序】|【进展】)") { return @{ Color = $colAccent; Font = $bodyFontBold } }
+  if ($Line -match "^(【任务】|【顺序】|【计划】|【进展】)") { return @{ Color = $colAccent; Font = $bodyFontBold } }
   if ($Line -match "^(【资源】|【切换】)") { return @{ Color = $colWarn; Font = $bodyFont } }
-  if ($Line -match "^【计划】") { return @{ Color = $colTextLight; Font = $bodyFontBold } }
   if ($Line -match "^\s*•\s*\[") { return @{ Color = $colMilestone; Font = $bodyFont } }
   if ($Line -match "^【结果】\s*✅|^✅|^🎉") { return @{ Color = $colGreen; Font = $bodyFontBold } }
   if ($Line -match "^【结果】\s*(⚠️|❌)|^(⚠️|❌)|^📌") { return @{ Color = $colRed; Font = $bodyFontBold } }
@@ -192,6 +208,8 @@ function Append-StyledText {
   for ($i = 0; $i -lt $lines.Count; $i++) {
     if ($i -eq $lastIdx -and $lines[$i] -eq "") { continue }
     $line = $lines[$i]
+    # 跳过纯文本分割线，保持顶部清爽统一
+    if ($line -match "^─{10,}\s*$") { continue }
     $style = Get-LineStyle -Line $line
     $Box.SelectionStart = $Box.TextLength
     $Box.SelectionLength = 0
@@ -205,79 +223,85 @@ function Append-StyledText {
   }
 }
 
-$form = New-Object AgyNoFocusBoardForm
-$form.Text = "OpenCode 任务进度看板"
-$form.Size = New-Object System.Drawing.Size(860, 540)
-$form.MinimumSize = New-Object System.Drawing.Size(620, 360)
-$form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+# 固定默认位置与尺寸（实测用户桌面 DPI-aware 工作区 2560x1528 下的理想摆放）
+$defaultLeft   = 1302
+$defaultTop    = 758
+$defaultWidth  = 1272
+$defaultHeight = 783
+
 $workArea = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-$posX = [Math]::Max($workArea.Left + 24, $workArea.Right - 884)
-$posY = [Math]::Max($workArea.Top + 24, $workArea.Bottom - 564)
-$form.Location = New-Object System.Drawing.Point($posX, $posY)
+$winW = [Math]::Min($defaultWidth, [Math]::Max(620, $workArea.Width - 20))
+$winH = [Math]::Min($defaultHeight, [Math]::Max(360, $workArea.Height - 20))
+$posX = $defaultLeft
+$posY = $defaultTop
+if ($posX + $winW -gt $workArea.Right + 16) { $posX = $workArea.Right - $winW }
+if ($posY + $winH -gt $workArea.Bottom + 16) { $posY = $workArea.Bottom - $winH }
+if ($posX -lt $workArea.Left) { $posX = $workArea.Left }
+if ($posY -lt $workArea.Top) { $posY = $workArea.Top }
+
+$form = [AgyNoFocusBoardForm]::new()
+$form.Text = "OpenCode 任务进度看板"
+$form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+$form.MinimumSize = [System.Drawing.Size]::new(620, 360)
+$form.Size = [System.Drawing.Size]::new($winW, $winH)
+$form.Location = [System.Drawing.Point]::new($posX, $posY)
 $form.BackColor = $colWindowBg
 $form.ForeColor = $colTextMain
 $form.ShowInTaskbar = $true
 $form.TopMost = $false
 
-$tabControl = New-Object System.Windows.Forms.TabControl
-$tabControl.Dock = [System.Windows.Forms.DockStyle]::Fill
-$tabControl.DrawMode = [System.Windows.Forms.TabDrawMode]::OwnerDrawFixed
-$tabControl.Padding = New-Object System.Drawing.Point(14, 7)
-$tabControl.ItemSize = New-Object System.Drawing.Size(180, 34)
-$tabControl.SizeMode = [System.Windows.Forms.TabSizeMode]::Normal
+# 顶部无缝全暗色自定义标签栏（自适应文字宽度不截断，彻底消除系统 TabControl 白底白边）
+$tabBar = [System.Windows.Forms.FlowLayoutPanel]::new()
+$tabBar.Dock = [System.Windows.Forms.DockStyle]::Top
+$tabBar.Height = 48
+$tabBar.BackColor = $colWindowBg
+$tabBar.WrapContents = $false
+$tabBar.AutoScroll = $false
+$tabBar.Padding = [System.Windows.Forms.Padding]::new(8, 6, 8, 0)
+$tabBar.Margin = [System.Windows.Forms.Padding]::new(0)
 
-$tabControl.add_DrawItem({
-  param($sender, $e)
-  $g = $e.Graphics
-  $idx = $e.Index
-  if ($idx -lt 0 -or $idx -ge $sender.TabPages.Count) { return }
-  $page = $sender.TabPages[$idx]
-  $isSel = ($sender.SelectedIndex -eq $idx)
-  $rect = $e.Bounds
-  $bg = if ($isSel) { $colBarBg } else { $colWindowBg }
-  $fg = if ($isSel) { $colTextLight } else { $colTextDim }
-  $fnt = if ($isSel) { $tabFontBold } else { $tabFont }
+$tabBarBorder = [System.Windows.Forms.Panel]::new()
+$tabBarBorder.Dock = [System.Windows.Forms.DockStyle]::Top
+$tabBarBorder.Height = 1
+$tabBarBorder.BackColor = $colDivider
 
-  $brushBg = New-Object System.Drawing.SolidBrush($bg)
-  $g.FillRectangle($brushBg, $rect)
-  $brushBg.Dispose()
+$contentHost = [System.Windows.Forms.Panel]::new()
+$contentHost.Dock = [System.Windows.Forms.DockStyle]::Fill
+$contentHost.BackColor = $colPanelBg
+$contentHost.Padding = [System.Windows.Forms.Padding]::new(0)
 
-  if ($isSel) {
-    $accentBrush = New-Object System.Drawing.SolidBrush($colAccent)
-    $g.FillRectangle($accentBrush, $rect.Left, $rect.Bottom - 3, $rect.Width, 3)
-    $accentBrush.Dispose()
-  } else {
-    $divPen = New-Object System.Drawing.Pen($colDivider, 1)
-    $g.DrawLine($divPen, $rect.Right - 1, $rect.Top + 6, $rect.Right - 1, $rect.Bottom - 6)
-    $divPen.Dispose()
-  }
-
-  $textRect = New-Object System.Drawing.Rectangle($rect.Left + 8, $rect.Top, [Math]::Max(20, $rect.Width - 16), $rect.Height - 2)
-  [System.Windows.Forms.TextRenderer]::DrawText(
-    $g,
-    $page.Text,
-    $fnt,
-    $textRect,
-    $fg,
-    [System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor
-    [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor
-    [System.Windows.Forms.TextFormatFlags]::EndEllipsis -bor
-    [System.Windows.Forms.TextFormatFlags]::SingleLine
-  )
-})
-
-# Paint dark strip behind tab headers where no tab sits
-$tabStripPad = New-Object System.Windows.Forms.Panel
-$tabStripPad.Dock = [System.Windows.Forms.DockStyle]::Fill
-$tabStripPad.BackColor = $colWindowBg
-$tabStripPad.Controls.Add($tabControl)
-$form.Controls.Add($tabStripPad)
+$form.Controls.Add($contentHost)
+$form.Controls.Add($tabBarBorder)
+$form.Controls.Add($tabBar)
 
 $script:tabMap = [ordered]@{}
+$script:selectedHash = ""
 $script:everHadTab = $false
 $script:guiStartAt = Get-Date
 $script:allowProgrammaticClose = $false
 $script:isMinimizedPrev = $false
+
+function Select-BoardTab {
+  param([string]$Hash)
+  if ([string]::IsNullOrWhiteSpace($Hash) -or -not $script:tabMap.Contains($Hash)) { return }
+  $script:selectedHash = $Hash
+  foreach ($k in @($script:tabMap.Keys)) {
+    $e = $script:tabMap[$k]
+    $isSel = ($k -eq $Hash)
+    $e.PagePanel.Visible = $isSel
+    $e.TabBtn.BackColor = if ($isSel) { $colBarBg } else { $colWindowBg }
+    $e.TabBtn.ForeColor = if ($isSel) { $colTextLight } else { $colTextDim }
+    $e.TabBtn.Font = if ($isSel) { $tabFontBold } else { $tabFont }
+    $e.TabAccent.BackColor = if ($isSel) { $colAccent } else { [System.Drawing.Color]::Transparent }
+    if ($isSel) {
+      $e.PagePanel.BringToFront()
+      if ($form.WindowState -ne [System.Windows.Forms.FormWindowState]::Minimized) {
+        $e.Box.SelectionStart = $e.Box.TextLength
+        $e.Box.ScrollToCaret()
+      }
+    }
+  }
+}
 
 function Add-BoardTab {
   param([pscustomobject]$RegInfo, [string]$RegFilePath)
@@ -287,13 +311,53 @@ function Add-BoardTab {
   $title = [string]$RegInfo.tabTitle
   if ([string]::IsNullOrWhiteSpace($title)) { $title = "任务 #$hash" }
 
-  $page = New-Object System.Windows.Forms.TabPage
-  $page.Text = $title
-  $page.BackColor = $colPanelBg
-  $page.ForeColor = $colTextMain
-  $page.Padding = New-Object System.Windows.Forms.Padding(12, 10, 12, 4)
+  # 自适应标签按钮宽度，保证中文任务名完整显示不被截断
+  $measured = [System.Windows.Forms.TextRenderer]::MeasureText($title, $tabFontBold)
+  $btnW = [Math]::Max(160, [Math]::Min(440, $measured.Width + 36))
 
-  $rtb = New-Object System.Windows.Forms.RichTextBox
+  $tabWrap = [System.Windows.Forms.Panel]::new()
+  $tabWrap.Size = [System.Drawing.Size]::new($btnW, 42)
+  $tabWrap.Margin = [System.Windows.Forms.Padding]::new(0, 0, 4, 0)
+  $tabWrap.BackColor = $colWindowBg
+
+  $btn = [System.Windows.Forms.Button]::new()
+  $btn.Dock = [System.Windows.Forms.DockStyle]::Fill
+  $btn.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+  $btn.FlatAppearance.BorderSize = 0
+  $btn.FlatAppearance.MouseOverBackColor = $colTabHover
+  $btn.FlatAppearance.MouseDownBackColor = $colBarBg
+  $btn.UseMnemonic = $false
+  $btn.Text = $title
+  $btn.Font = $tabFont
+  $btn.ForeColor = $colTextDim
+  $btn.BackColor = $colWindowBg
+  $btn.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+  $btn.Cursor = [System.Windows.Forms.Cursors]::Hand
+  $btn.Tag = $hash
+  $btn.add_Click({
+    param($sender, $e)
+    Select-BoardTab -Hash ([string]$sender.Tag)
+  })
+
+  $accentLine = [System.Windows.Forms.Panel]::new()
+  $accentLine.Dock = [System.Windows.Forms.DockStyle]::Bottom
+  $accentLine.Height = 3
+  $accentLine.BackColor = [System.Drawing.Color]::Transparent
+
+  $tabWrap.Controls.Add($btn)
+  $tabWrap.Controls.Add($accentLine)
+
+  $pagePanel = [System.Windows.Forms.Panel]::new()
+  $pagePanel.Dock = [System.Windows.Forms.DockStyle]::Fill
+  $pagePanel.BackColor = $colPanelBg
+  $pagePanel.Visible = $false
+
+  $rtbWrap = [System.Windows.Forms.Panel]::new()
+  $rtbWrap.Dock = [System.Windows.Forms.DockStyle]::Fill
+  $rtbWrap.BackColor = $colPanelBg
+  $rtbWrap.Padding = [System.Windows.Forms.Padding]::new(18, 14, 18, 8)
+
+  $rtb = [System.Windows.Forms.RichTextBox]::new()
   $rtb.Dock = [System.Windows.Forms.DockStyle]::Fill
   $rtb.ReadOnly = $true
   $rtb.BorderStyle = [System.Windows.Forms.BorderStyle]::None
@@ -303,33 +367,32 @@ function Add-BoardTab {
   $rtb.DetectUrls = $false
   $rtb.WordWrap = $true
   $rtb.ScrollBars = [System.Windows.Forms.RichTextBoxScrollBars]::Vertical
+  $rtbWrap.Controls.Add($rtb)
 
-  $statusLbl = New-Object System.Windows.Forms.Label
+  $statusLbl = [System.Windows.Forms.Label]::new()
   $statusLbl.Dock = [System.Windows.Forms.DockStyle]::Bottom
-  $statusLbl.Height = 32
+  $statusLbl.Height = 38
   $statusLbl.BackColor = $colBarBg
   $statusLbl.ForeColor = $colTextDim
   $statusLbl.Font = $statusFont
-  $statusLbl.Padding = New-Object System.Windows.Forms.Padding(12, 0, 12, 0)
+  $statusLbl.Padding = [System.Windows.Forms.Padding]::new(16, 0, 16, 0)
   $statusLbl.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
   $statusLbl.Text = "⏳ 正在连接资源池并启动任务"
 
-  $page.Controls.Add($rtb)
-  $page.Controls.Add($statusLbl)
+  $pagePanel.Controls.Add($rtbWrap)
+  $pagePanel.Controls.Add($statusLbl)
 
-  $hadTabsBefore = ($tabControl.TabPages.Count -gt 0)
-  $prevSelected = $tabControl.SelectedIndex
-  # 静默挂载新标签：若已有选中标签，绝不切走用户当前正在看的标签，也不激活或还原窗口
-  $tabControl.TabPages.Add($page)
-  if ($hadTabsBefore -and $prevSelected -ge 0 -and $prevSelected -lt $tabControl.TabPages.Count) {
-    $tabControl.SelectedIndex = $prevSelected
-  }
+  $tabBar.Controls.Add($tabWrap)
+  $contentHost.Controls.Add($pagePanel)
 
   $script:everHadTab = $true
   $script:tabMap[$hash] = @{
     Hash           = $hash
     RegFile        = $RegFilePath
-    Page           = $page
+    TabWrap        = $tabWrap
+    TabBtn         = $btn
+    TabAccent      = $accentLine
+    PagePanel      = $pagePanel
     Box            = $rtb
     StatusLabel    = $statusLbl
     BoardLogPath   = [string]$RegInfo.boardLogPath
@@ -342,24 +405,27 @@ function Add-BoardTab {
     CountdownStart = $null
     LastStatusSec  = -1
   }
+
+  # 静默挂载新标签：仅当目前没有选中标签时选中它，绝不切走用户当前正在看的标签，也不激活或还原窗口
+  if ([string]::IsNullOrWhiteSpace($script:selectedHash) -or -not $script:tabMap.Contains($script:selectedHash)) {
+    Select-BoardTab -Hash $hash
+  }
 }
 
 $form.add_Resize({
-  $isMin = ($form.WindowState -eq [System.Windows.Forms.FormWindowState]::Minimized)
-  if ($script:isMinimizedPrev -and -not $isMin) {
-    $sel = $tabControl.SelectedTab
-    if ($sel) {
-      foreach ($k in $script:tabMap.Keys) {
-        $entry = $script:tabMap[$k]
-        if ($entry.Page -eq $sel) {
-          $entry.Box.SelectionStart = $entry.Box.TextLength
-          $entry.Box.ScrollToCaret()
-          break
-        }
+  try {
+    $isMin = ($form.WindowState -eq [System.Windows.Forms.FormWindowState]::Minimized)
+    if ($script:isMinimizedPrev -and -not $isMin) {
+      if (-not [string]::IsNullOrWhiteSpace($script:selectedHash) -and $script:tabMap.Contains($script:selectedHash)) {
+        $entry = $script:tabMap[$script:selectedHash]
+        $entry.Box.SelectionStart = $entry.Box.TextLength
+        $entry.Box.ScrollToCaret()
       }
     }
+    $script:isMinimizedPrev = $isMin
+  } catch {
+    Write-GuiErrorLog -Context "Resize" -Err $_.Exception
   }
-  $script:isMinimizedPrev = $isMin
 })
 
 $form.add_FormClosing({
@@ -381,104 +447,117 @@ $form.add_FormClosing({
   }
 })
 
-$timer = New-Object System.Windows.Forms.Timer
+$timer = [System.Windows.Forms.Timer]::new()
 $timer.Interval = 250
 $timer.add_Tick({
-  # 1. 扫描新注册的并行标签
-  if (Test-Path -LiteralPath $TabsRegDir) {
-    foreach ($rf in (Get-ChildItem -LiteralPath $TabsRegDir -Filter "*.json" -File -ErrorAction SilentlyContinue)) {
-      try {
-        $rawJson = Read-SharedText -Path $rf.FullName -StartOffset 0
-        if (-not [string]::IsNullOrWhiteSpace($rawJson.Text)) {
-          $info = $rawJson.Text | ConvertFrom-Json
-          if ($info -and $info.sessionHash) {
-            Add-BoardTab -RegInfo $info -RegFilePath $rf.FullName
+  try {
+    # 1. 扫描新注册的并行标签
+    if (Test-Path -LiteralPath $TabsRegDir) {
+      foreach ($rf in (Get-ChildItem -LiteralPath $TabsRegDir -Filter "*.json" -File -ErrorAction SilentlyContinue)) {
+        try {
+          $rawJson = Read-SharedText -Path $rf.FullName -StartOffset 0
+          if (-not [string]::IsNullOrWhiteSpace($rawJson.Text)) {
+            $info = $rawJson.Text | ConvertFrom-Json
+            if ($info -and $info.sessionHash) {
+              Add-BoardTab -RegInfo $info -RegFilePath $rf.FullName
+            }
+          }
+        } catch {}
+      }
+    }
+
+    # 2. 更新每个标签的日志、单行状态条和自动关闭倒计时
+    $isMinimized = ($form.WindowState -eq [System.Windows.Forms.FormWindowState]::Minimized)
+    $toRemove = [System.Collections.Generic.List[string]]::new()
+    $now = Get-Date
+
+    foreach ($k in @($script:tabMap.Keys)) {
+      $entry = $script:tabMap[$k]
+
+      $delta = Read-SharedText -Path $entry.BoardLogPath -StartOffset $entry.Offset
+      if ($delta.Reset) {
+        $entry.Box.Clear()
+        $entry.Offset = 0
+        $entry.StartedAt = $now
+        $entry.CountdownStart = $null
+        $entry.IdleTicks = 0
+      }
+      if (-not [string]::IsNullOrEmpty($delta.Text)) {
+        $entry.Offset = $delta.Offset
+        $entry.SawActivity = $true
+        $shouldScroll = (-not $isMinimized) -and ($script:selectedHash -eq $k)
+        Append-StyledText -Box $entry.Box -Chunk $delta.Text -ShouldScroll $shouldScroll
+      }
+
+      $hasLive = Test-HasLiveRunsInDir -DirPath $entry.ActiveRunsDir
+      if ($hasLive) {
+        $entry.SawActivity = $true
+        $entry.IdleTicks = 0
+        $entry.CountdownStart = $null
+        $elSec = [int]($now - $entry.StartedAt).TotalSeconds
+        if ($elSec -ne $entry.LastStatusSec) {
+          $entry.LastStatusSec = $elSec
+          $sText = Read-FirstLineShared -Path $entry.StatusFilePath
+          $dur = Format-Elapsed -Seconds $elSec
+          $composed = ("⏳ {0} · 已用时 {1}" -f $sText, $dur)
+          if ($composed.Length -gt 86) { $composed = $composed.Substring(0, 85) + "…" }
+          $entry.StatusLabel.Text = $composed
+        }
+      } elseif ($entry.SawActivity) {
+        $entry.IdleTicks = [int]$entry.IdleTicks + 1
+        if ($entry.IdleTicks -ge 2) {
+          if ($null -eq $entry.CountdownStart) {
+            $entry.CountdownStart = $now
+          }
+          $passed = [int][math]::Floor(($now - $entry.CountdownStart).TotalSeconds)
+          $remain = [Math]::Max(0, $CloseCountdownSeconds - $passed)
+          if ($remain -le 0) {
+            $toRemove.Add([string]$k)
+          } else {
+            $msg = ("⏳ 任务已结束，本标签页将在 {0} 秒后自动关闭..." -f $remain)
+            if ($entry.StatusLabel.Text -ne $msg) {
+              $entry.StatusLabel.Text = $msg
+            }
           }
         }
-      } catch {}
-    }
-  }
-
-  # 2. 更新每个标签的日志、单行状态条和自动关闭倒计时
-  $isMinimized = ($form.WindowState -eq [System.Windows.Forms.FormWindowState]::Minimized)
-  $toRemove = @()
-  $now = Get-Date
-
-  foreach ($k in @($script:tabMap.Keys)) {
-    $entry = $script:tabMap[$k]
-
-    $delta = Read-SharedText -Path $entry.BoardLogPath -StartOffset $entry.Offset
-    if ($delta.Reset) {
-      $entry.Box.Clear()
-      $entry.Offset = 0
-      $entry.StartedAt = $now
-      $entry.CountdownStart = $null
-      $entry.IdleTicks = 0
-    }
-    if (-not [string]::IsNullOrEmpty($delta.Text)) {
-      $entry.Offset = $delta.Offset
-      $entry.SawActivity = $true
-      $shouldScroll = (-not $isMinimized) -and ($tabControl.SelectedTab -eq $entry.Page)
-      Append-StyledText -Box $entry.Box -Chunk $delta.Text -ShouldScroll $shouldScroll
-    }
-
-    $hasLive = Test-HasLiveRunsInDir -DirPath $entry.ActiveRunsDir
-    if ($hasLive) {
-      $entry.SawActivity = $true
-      $entry.IdleTicks = 0
-      $entry.CountdownStart = $null
-      $elSec = [int]($now - $entry.StartedAt).TotalSeconds
-      if ($elSec -ne $entry.LastStatusSec) {
-        $entry.LastStatusSec = $elSec
-        $sText = Read-FirstLineShared -Path $entry.StatusFilePath
-        $dur = Format-Elapsed -Seconds $elSec
-        $composed = ("⏳ {0} · 已用时 {1}" -f $sText, $dur)
-        if ($composed.Length -gt 86) { $composed = $composed.Substring(0, 85) + "…" }
-        $entry.StatusLabel.Text = $composed
-      }
-    } elseif ($entry.SawActivity) {
-      $entry.IdleTicks++
-      if ($entry.IdleTicks -ge 2) {
-        if ($null -eq $entry.CountdownStart) {
-          $entry.CountdownStart = $now
-        }
-        $passed = [int][math]::Floor(($now - $entry.CountdownStart).TotalSeconds)
-        $remain = [Math]::Max(0, $CloseCountdownSeconds - $passed)
-        if ($remain -le 0) {
-          $toRemove += $k
-        } else {
-          $msg = ("⏳ 任务已结束，本标签页将在 {0} 秒后自动关闭..." -f $remain)
-          if ($entry.StatusLabel.Text -ne $msg) {
-            $entry.StatusLabel.Text = $msg
-          }
+      } else {
+        $entry.IdleTicks = [int]$entry.IdleTicks + 1
+        if ($entry.IdleTicks -ge 40) {
+          $toRemove.Add([string]$k)
         }
       }
-    } else {
-      $entry.IdleTicks++
-      if ($entry.IdleTicks -ge 40) {
-        $toRemove += $k
+    }
+
+    # 3. 移除已完成倒计时的旧标签（绝不改变窗口最小化或前后层级状态）
+    $removedSelected = $false
+    foreach ($rk in $toRemove) {
+      $entry = $script:tabMap[$rk]
+      if ($entry) {
+        if ($script:selectedHash -eq $rk) { $removedSelected = $true }
+        try { $tabBar.Controls.Remove($entry.TabWrap) } catch {}
+        try { $contentHost.Controls.Remove($entry.PagePanel) } catch {}
+        try { $entry.TabWrap.Dispose() } catch {}
+        try { $entry.PagePanel.Dispose() } catch {}
+        try { Remove-Item -LiteralPath $entry.RegFile -Force -ErrorAction SilentlyContinue } catch {}
+        $script:tabMap.Remove($rk)
       }
     }
-  }
 
-  # 3. 移除已完成倒计时的旧标签（绝不改变窗口最小化或前后层级状态）
-  foreach ($rk in $toRemove) {
-    $entry = $script:tabMap[$rk]
-    if ($entry) {
-      try { $tabControl.TabPages.Remove($entry.Page) } catch {}
-      try { $entry.Page.Dispose() } catch {}
-      try { Remove-Item -LiteralPath $entry.RegFile -Force -ErrorAction SilentlyContinue } catch {}
-      $script:tabMap.Remove($rk)
+    if ($removedSelected -and $script:tabMap.Count -gt 0) {
+      $firstKey = [string](@($script:tabMap.Keys)[0])
+      Select-BoardTab -Hash $firstKey
     }
-  }
 
-  # 4. 全部标签结束或空等超时，安静关闭退出
-  if ($script:tabMap.Count -eq 0) {
-    if ($script:everHadTab -or (($now - $script:guiStartAt).TotalSeconds -ge $EmptyGraceSeconds)) {
-      $timer.Stop()
-      $script:allowProgrammaticClose = $true
-      $form.Close()
+    # 4. 全部标签结束或空等超时，安静关闭退出
+    if ($script:tabMap.Count -eq 0) {
+      if ($script:everHadTab -or (($now - $script:guiStartAt).TotalSeconds -ge $EmptyGraceSeconds)) {
+        $timer.Stop()
+        $script:allowProgrammaticClose = $true
+        $form.Close()
+      }
     }
+  } catch {
+    Write-GuiErrorLog -Context "TimerTick" -Err $_.Exception
   }
 })
 

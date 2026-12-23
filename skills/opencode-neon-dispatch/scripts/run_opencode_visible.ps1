@@ -236,12 +236,197 @@ function Write-Utf8Atomic {
     New-Item -ItemType Directory -Force -Path $parent | Out-Null
   }
   $tmpPath = "{0}.{1}.{2}.tmp" -f $TargetPath, $PID, ([guid]::NewGuid().ToString("N").Substring(0, 6))
-  [System.IO.File]::WriteAllText($tmpPath, $Content, [System.Text.UTF8Encoding]::new($false))
-  [System.IO.File]::Move($tmpPath, $TargetPath, $true)
+  try {
+    [System.IO.File]::WriteAllText($tmpPath, $Content, [System.Text.UTF8Encoding]::new($false))
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+      try {
+        [System.IO.File]::Move($tmpPath, $TargetPath, $true)
+        break
+      } catch {
+        if ($attempt -ge 3) { throw }
+        Start-Sleep -Milliseconds 50
+      }
+    }
+  } finally {
+    if (Test-Path -LiteralPath $tmpPath) {
+      Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+
+Add-Type -TypeDefinition @"
+using System;
+using System.IO;
+using System.Text;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
+public static class AgyNoWindowProc {
+  private const uint CREATE_NO_WINDOW = 0x08000000;
+  private const uint CREATE_BREAKAWAY_FROM_JOB = 0x01000000;
+  private const uint DETACHED_PROCESS = 0x00000008;
+
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  private struct STARTUPINFO {
+    public int cb;
+    public string lpReserved;
+    public string lpDesktop;
+    public string lpTitle;
+    public int dwX;
+    public int dwY;
+    public int dwXSize;
+    public int dwYSize;
+    public int dwXCountChars;
+    public int dwYCountChars;
+    public int dwFillAttribute;
+    public int dwFlags;
+    public short wShowWindow;
+    public short cbReserved2;
+    public IntPtr lpReserved2;
+    public IntPtr hStdInput;
+    public IntPtr hStdOutput;
+    public IntPtr hStdError;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  private struct PROCESS_INFORMATION {
+    public IntPtr hProcess;
+    public IntPtr hThread;
+    public int dwProcessId;
+    public int dwThreadId;
+  }
+
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  private static extern bool CreateProcessW(
+    string lpApplicationName,
+    StringBuilder lpCommandLine,
+    IntPtr lpProcessAttributes,
+    IntPtr lpThreadAttributes,
+    bool bInheritHandles,
+    uint dwCreationFlags,
+    IntPtr lpEnvironment,
+    string lpCurrentDirectory,
+    ref STARTUPINFO lpStartupInfo,
+    out PROCESS_INFORMATION lpProcessInformation
+  );
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool CloseHandle(IntPtr hObject);
+
+  public static bool StartDetachedNoWindow(string commandLine) {
+    uint[] flagSets = new uint[] {
+      CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB,
+      CREATE_NO_WINDOW
+    };
+    foreach (uint flags in flagSets) {
+      STARTUPINFO si = new STARTUPINFO();
+      si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
+      PROCESS_INFORMATION pi;
+      StringBuilder cmd = new StringBuilder(commandLine);
+      if (CreateProcessW(null, cmd, IntPtr.Zero, IntPtr.Zero, false, flags, IntPtr.Zero, null, ref si, out pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
+public sealed class AgyRedirectedRunner : IDisposable {
+  public Process Proc { get; private set; }
+  private readonly FileStream _outFs;
+  private readonly FileStream _errFs;
+  private readonly StreamWriter _outWriter;
+  private readonly StreamWriter _errWriter;
+  private readonly object _outLock = new object();
+  private readonly object _errLock = new object();
+
+  public AgyRedirectedRunner(string fileName, string[] args, string workingDir, string outPath, string errPath, string proxyUrl) {
+    var utf8 = new UTF8Encoding(false);
+    _outFs = new FileStream(outPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
+    _errFs = new FileStream(errPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
+    _outWriter = new StreamWriter(_outFs, utf8) { AutoFlush = true };
+    _errWriter = new StreamWriter(_errFs, utf8) { AutoFlush = true };
+
+    var psi = new ProcessStartInfo();
+    psi.FileName = fileName;
+    psi.WorkingDirectory = workingDir;
+    psi.UseShellExecute = false;
+    psi.CreateNoWindow = true;
+    psi.RedirectStandardInput = true;
+    psi.RedirectStandardOutput = true;
+    psi.RedirectStandardError = true;
+    psi.StandardOutputEncoding = utf8;
+    psi.StandardErrorEncoding = utf8;
+    foreach (var a in args) {
+      psi.ArgumentList.Add(a);
+    }
+    if (!string.IsNullOrEmpty(proxyUrl)) {
+      psi.Environment["HTTP_PROXY"] = proxyUrl;
+      psi.Environment["HTTPS_PROXY"] = proxyUrl;
+      psi.Environment["http_proxy"] = proxyUrl;
+      psi.Environment["https_proxy"] = proxyUrl;
+    }
+
+    Proc = new Process();
+    Proc.StartInfo = psi;
+    Proc.OutputDataReceived += (s, e) => {
+      if (e.Data == null) return;
+      lock (_outLock) {
+        try { _outWriter.WriteLine(e.Data); } catch {}
+      }
+    };
+    Proc.ErrorDataReceived += (s, e) => {
+      if (e.Data == null) return;
+      lock (_errLock) {
+        try { _errWriter.WriteLine(e.Data); } catch {}
+      }
+    };
+    Proc.Start();
+    try { Proc.StandardInput.Close(); } catch {}
+    Proc.BeginOutputReadLine();
+    Proc.BeginErrorReadLine();
+  }
+
+  public void WaitFlush() {
+    try { Proc.WaitForExit(); } catch {}
+    lock (_outLock) { try { _outWriter.Flush(); } catch {} }
+    lock (_errLock) { try { _errWriter.Flush(); } catch {} }
+  }
+
+  public void Dispose() {
+    try { _outWriter.Dispose(); } catch {}
+    try { _errWriter.Dispose(); } catch {}
+    try { _outFs.Dispose(); } catch {}
+    try { _errFs.Dispose(); } catch {}
+    try { Proc.Dispose(); } catch {}
+  }
+}
+"@
+
+function Resolve-OpenCodeExePath {
+  $cmd = Get-Command opencode -ErrorAction SilentlyContinue
+  if ($cmd -and $cmd.Source) {
+    if ($cmd.Source.EndsWith(".exe", [System.StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $cmd.Source)) {
+      return $cmd.Source
+    }
+    $baseDir = Split-Path -Parent $cmd.Source
+    $candidate = Join-Path $baseDir "node_modules\@opencode\cli\bin\opencode.exe"
+    if (Test-Path -LiteralPath $candidate) { return $candidate }
+  }
+  $npmCandidate = Join-Path $env:APPDATA "npm\node_modules\@opencode\cli\bin\opencode.exe"
+  if (Test-Path -LiteralPath $npmCandidate) { return $npmCandidate }
+  return ""
 }
 
 function Start-JobSafeDetachedProcess {
   param([string]$CommandLine, [int]$ShowWindow = 0)
+  if ($ShowWindow -eq 0) {
+    try {
+      if ([AgyNoWindowProc]::StartDetachedNoWindow($CommandLine)) { return $true }
+    } catch {}
+  }
   try {
     $si = New-CimInstance -ClassName Win32_ProcessStartup -Property @{ ShowWindow = [uint16]$ShowWindow } -ClientOnly
     $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
@@ -759,6 +944,9 @@ try {
   $script:lastExplicitProgressAt = [DateTime]::MinValue
   $script:lastAutoPhase = ""
   $script:autoActionCount = 0
+  $script:progressOffset = 0
+  $script:stdoutOffset = 0
+  $script:seenProgressLines = [System.Collections.Generic.HashSet[string]]::new()
 
   function Update-LiveStatusFile {
     param([string]$Message)
@@ -779,7 +967,6 @@ try {
     }
     $script:lastMilestoneText = $clean
     $stamp = (Get-Date).ToString("HH:mm:ss")
-    Ensure-VisibleBoardWindow
     Add-BoardLine -Lines @(("  • [{0}] {1}" -f $stamp, $clean))
     Update-LiveStatusFile -Message $clean
   }
@@ -790,29 +977,20 @@ try {
     $script:timedOut = $false
     $script:lastAutoPhase = ""
     $script:autoActionCount = 0
-    $progressOffset = 0
-    $stdoutOffset = 0
-    $proxyLines = if (-not [string]::IsNullOrWhiteSpace($ActiveProxy)) {
-      "set `"HTTP_PROXY=$ActiveProxy`"`r`nset `"HTTPS_PROXY=$ActiveProxy`"`r`nset `"http_proxy=$ActiveProxy`"`r`nset `"https_proxy=$ActiveProxy`"`r`n"
-    } else { "" }
-
-    if ($SelfTestMockSleepMs -gt 0) {
-      $halfSleep = [math]::Max(150, [int][math]::Floor($SelfTestMockSleepMs / 2))
-      $batContent = "@echo off`r`nchcp 65001 > NUL`r`n`"$PwshExe`" -NoProfile -Command `"Start-Sleep -Milliseconds $halfSleep; Add-Content -LiteralPath '$RunSandboxRel\progress.log' -Value '已完成模拟校验步骤' -Encoding UTF8; Start-Sleep -Milliseconds $halfSleep; `$first=(Get-Content -LiteralPath '$RunSandboxRel\brief.md' -TotalCount 1 -Encoding UTF8); Set-Content -LiteralPath '$RunSandboxRel\plain-result.txt' -Value ('并发压测通过：' + `$first) -Encoding UTF8; Write-Output ('MOCK_OK:' + `$first + '|MODEL=$TargetModel|SANDBOX=' + '$RunSandboxRel')`" < NUL > `"$RunSandboxRel\tech-stdout.log`" 2> `"$RunSandboxRel\tech-stderr.log`"`r`nexit /b %ERRORLEVEL%`r`n"
-    } else {
-      $batContent = "@echo off`r`nchcp 65001 > NUL`r`n$proxyLines`r`nopencode run --standalone --auto --archived --model $TargetModel `"$promptMsg`" < NUL > `"$RunSandboxRel\tech-stdout.log`" 2> `"$RunSandboxRel\tech-stderr.log`"`r`nexit /b %ERRORLEVEL%`r`n"
-    }
+    $script:progressOffset = 0
+    $script:stdoutOffset = 0
+    $script:seenProgressLines.Clear()
 
     function Sync-ProgressAndPhase {
-      # 主轨道：读取 OpenCode 主动写入的纯白话关键进展里程碑
+      # 主轨道：读取 OpenCode 主动写入的纯白话关键进展里程碑（使用 script 作用域游标 + 行去重，杜绝重复刷屏）
       if (Test-Path -LiteralPath $ProgressLogPath) {
         $pRaw = Read-FileSharedText -Path $ProgressLogPath
-        if ($pRaw.Length -gt $progressOffset) {
-          $pDelta = $pRaw.Substring($progressOffset)
-          $progressOffset = $pRaw.Length
+        if ($pRaw.Length -gt $script:progressOffset) {
+          $pDelta = $pRaw.Substring($script:progressOffset)
+          $script:progressOffset = $pRaw.Length
           foreach ($pline in ($pDelta -split "\r?\n")) {
             $pt = $pline.Trim()
-            if (-not [string]::IsNullOrWhiteSpace($pt)) {
+            if (-not [string]::IsNullOrWhiteSpace($pt) -and $script:seenProgressLines.Add($pt)) {
               $script:lastExplicitProgressAt = Get-Date
               Push-BoardMilestone -Text $pt
             }
@@ -823,9 +1001,9 @@ try {
       # 兜底轨道：从 stdout 增量识别高层阶段切换，绝不输出技术词或路径，也不刷屏重复状态
       if ($SelfTestMockSleepMs -le 0 -and (Test-Path -LiteralPath $TechOutPath)) {
         $sRaw = Read-FileSharedText -Path $TechOutPath
-        if ($sRaw.Length -gt $stdoutOffset) {
-          $sDelta = $sRaw.Substring($stdoutOffset)
-          $stdoutOffset = $sRaw.Length
+        if ($sRaw.Length -gt $script:stdoutOffset) {
+          $sDelta = $sRaw.Substring($script:stdoutOffset)
+          $script:stdoutOffset = $sRaw.Length
           $plainDelta = $sDelta -replace '\x1B\[[0-9;?]*[ -/]*[@-~]', ''
           foreach ($sline in ($plainDelta -split "\r?\n")) {
             $st = $sline.Trim()
@@ -869,36 +1047,57 @@ try {
       }
     }
 
-    Write-Utf8Atomic -TargetPath $runnerBat -Content $batContent
-    $proc = Start-Process -FilePath "cmd.exe" -ArgumentList @("/c", "`"$RunSandboxRel\run.cmd`"") -WorkingDirectory $ResolvedRoot -WindowStyle Hidden -PassThru
-    $script:currentChildProc = $proc
-    $pollTick = 0
-    while (-not $proc.HasExited) {
-      Start-Sleep -Milliseconds 300
-      $pollTick++
-      Sync-ProgressAndPhase
-      if ($SelfTestMockSleepMs -le 0 -and ($pollTick % 3 -eq 0)) {
-        $liveLog = (Read-FileSharedText -Path $TechOutPath) + "`n" + (Read-FileSharedText -Path $TechErrPath)
-        if ($liveLog -match $hardHaltRegex) {
-          & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null
-          try { $proc.WaitForExit(2000) | Out-Null } catch {}
-          $script:currentChildProc = $null
-          return 1
-        }
-      }
-      $elapsed = [int]((Get-Date) - $startTs).TotalSeconds
-      if ($TimeoutSeconds -gt 0 -and $elapsed -ge $TimeoutSeconds) {
-        $script:timedOut = $true
-        & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null
-        try { $proc.WaitForExit(3000) | Out-Null } catch {}
-        $script:currentChildProc = $null
-        return 124
+    if ($SelfTestMockSleepMs -gt 0) {
+      $thirdSleep = [math]::Max(150, [int][math]::Floor($SelfTestMockSleepMs / 3))
+      $mockScript = "Start-Sleep -Milliseconds $thirdSleep; Add-Content -LiteralPath '$RunSandboxRel\progress.log' -Value '进展一' -Encoding UTF8; Start-Sleep -Milliseconds $thirdSleep; Add-Content -LiteralPath '$RunSandboxRel\progress.log' -Value '进展二' -Encoding UTF8; Start-Sleep -Milliseconds $thirdSleep; `$first=(Get-Content -LiteralPath '$RunSandboxRel\brief.md' -TotalCount 1 -Encoding UTF8); Set-Content -LiteralPath '$RunSandboxRel\plain-result.txt' -Value ('并发压测通过：' + `$first) -Encoding UTF8; Write-Output ('MOCK_OK:' + `$first + '|MODEL=$TargetModel|SANDBOX=' + '$RunSandboxRel')"
+      $targetExe = $PwshExe
+      $targetArgs = [string[]]@("-NoProfile", "-Command", $mockScript)
+    } else {
+      $ocExe = Resolve-OpenCodeExePath
+      if (-not [string]::IsNullOrWhiteSpace($ocExe)) {
+        $targetExe = $ocExe
+        $targetArgs = [string[]]@("run", "--standalone", "--auto", "--archived", "--model", $TargetModel, $promptMsg)
+      } else {
+        $targetExe = $PwshExe
+        $targetArgs = [string[]]@("-NoProfile", "-Command", "opencode run --standalone --auto --archived --model '$TargetModel' '$($promptMsg.Replace("'", "''"))'")
       }
     }
-    $proc.WaitForExit()
-    Sync-ProgressAndPhase
-    $code = $proc.ExitCode
-    $script:currentChildProc = $null
+
+    $runner = [AgyRedirectedRunner]::new($targetExe, $targetArgs, $ResolvedRoot, $TechOutPath, $TechErrPath, $ActiveProxy)
+    $proc = $runner.Proc
+    $script:currentChildProc = $proc
+    $code = 1
+    try {
+      $pollTick = 0
+      while (-not $proc.HasExited) {
+        Start-Sleep -Milliseconds 300
+        $pollTick++
+        Sync-ProgressAndPhase
+        if ($SelfTestMockSleepMs -le 0 -and ($pollTick % 3 -eq 0)) {
+          $liveLog = (Read-FileSharedText -Path $TechOutPath) + "`n" + (Read-FileSharedText -Path $TechErrPath)
+          if ($liveLog -match $hardHaltRegex) {
+            & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null
+            try { $proc.WaitForExit(2000) | Out-Null } catch {}
+            $script:currentChildProc = $null
+            return 1
+          }
+        }
+        $elapsed = [int]((Get-Date) - $startTs).TotalSeconds
+        if ($TimeoutSeconds -gt 0 -and $elapsed -ge $TimeoutSeconds) {
+          $script:timedOut = $true
+          & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null
+          try { $proc.WaitForExit(3000) | Out-Null } catch {}
+          $script:currentChildProc = $null
+          return 124
+        }
+      }
+      $runner.WaitFlush()
+      Sync-ProgressAndPhase
+      $code = $proc.ExitCode
+    } finally {
+      $script:currentChildProc = $null
+      $runner.Dispose()
+    }
     return $code
   }
 
